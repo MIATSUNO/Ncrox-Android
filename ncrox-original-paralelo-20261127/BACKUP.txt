@@ -1,0 +1,1 @@
+Backup of original-based partial patch. 8 base64 parts; concatenate in numeric order, base64-decode and extract tar.gz. SHA-256 of decoded tar.gz: eccee4b4813cc85ffbc80e5762d4a389f56d317177d1a313d7bd1472aaf62aa6. Does not include APK, complete project, Bash sources, signing key, or password. Not reproducible alone. Android runtime untested; licensing incomplete.

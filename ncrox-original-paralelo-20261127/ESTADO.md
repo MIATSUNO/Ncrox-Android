@@ -1,0 +1,1 @@
+Variante experimental baseada no APK 1.2.1, pacote org.ncrox.parallel121. APK assinado SHA256 54a75181adc91a338733b246914344090227b9c90a6a8251159bf986441f1ca8. Nao testado Android, nao distribuido. Fontes e licencas incompletas. APK original preservado. Bash nativo adicionado, clone usa Git Linux e PRoot.

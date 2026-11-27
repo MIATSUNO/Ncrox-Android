@@ -1,0 +1,70 @@
+name: Ncrox Android (insumos pendentes)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Baixar codigo privado
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir insumos obrigatorios
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in ncrox/android/build-apk.py ncrox/android/ncrox_jni_input.py ncrox/android/app/src/main/AndroidManifest.xml ci/runtime/assets/ncrox-runtime/manifest.json ci/runtime/assets/ncrox-runtime/rootfs.zip ci/runtime/jniLibs/arm64-v8a/libproot.so ci/runtime/jniLibs/arm64-v8a/libproot-loader.so ci/native/libbash.so ci/sdk/platforms/android-35/android.jar ci/sdk/compiler/ecj.jar ci/sdk/compiler/r8.jar ci/sdk/bin/apksigner ci/sdk/bin/zipalign; do
+            if [ ! -f "$f" ]; then echo "::error::Insumo ausente: $f"; missing=1; fi
+          done
+          if [ ! -f ci/sdk/build-tools/miatra/aapt2 ] && [ ! -f ci/sdk/bin/aapt2 ]; then
+            echo "::error::Insumo ausente: aapt2"; missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "O projeto Android e seus insumos ainda nao estao completos neste repositorio. Nenhum APK foi criado."
+            exit 1
+          fi
+      - name: Instalar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Compilar e assinar APK experimental
+        shell: bash
+        env:
+          NCROX_KEYSTORE_B64: ${{ secrets.NCROX_KEYSTORE_B64 }}
+          NCROX_KEYPASS: ${{ secrets.NCROX_KEYPASS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NCROX_KEYSTORE_B64" ] || [ -z "$NCROX_KEYPASS" ]; then
+            echo "::error::Os secrets NCROX_KEYSTORE_B64 e NCROX_KEYPASS sao necessarios."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/ncrox-signing.p12"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf "%s" "$NCROX_KEYSTORE_B64" | base64 --decode > "$key"
+          unset NCROX_KEYSTORE_B64
+          mkdir -p "$RUNNER_TEMP/ncrox-build"
+          python3 ncrox/android/build-apk.py \
+            --runtime ci/runtime \
+            --bash ci/native/libbash.so \
+            --sdk ci/sdk \
+            --out "$RUNNER_TEMP/Ncrox-experimental-arm64.apk" \
+            --keystore "$key" \
+            --alias ncrox-experimental \
+            --workdir "$RUNNER_TEMP/ncrox-build" \
+            --experimental-termux-cwd-fixed
+          sha256sum "$RUNNER_TEMP/Ncrox-experimental-arm64.apk" > "$RUNNER_TEMP/Ncrox-experimental-arm64.apk.sha256"
+      - name: Disponibilizar artefato experimental
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ncrox-experimental-arm64
+          path: |
+            ${{ runner.temp }}/Ncrox-experimental-arm64.apk
+            ${{ runner.temp }}/Ncrox-experimental-arm64.apk.sha256
+          if-no-files-found: error
+          retention-days: 7

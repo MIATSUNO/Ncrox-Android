@@ -1,0 +1,1 @@
+Bash, Python e Git encadeados em cópia isolada. Apenas testes estáticos host; pkg sem instalação, passou 11 verificações host. Nenhum APK, nem teste Android. Workflow e Store não estão integrados. SHA256 arquivo TAR.GZ: 6fcfffd7de4dc5314505672aa841407fba2f675a07ef4e4b88bca5ade6de1099

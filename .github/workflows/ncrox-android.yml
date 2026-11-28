@@ -1,4 +1,4 @@
-name: Ncrox combined test APK
+name: Satanachia Ncrox
 
 on:
   workflow_dispatch:
@@ -152,6 +152,19 @@ jobs:
           --manifest .ci-inputs/required-inputs.json
           --bundles .ci-inputs/bundles
           --root "$GITHUB_WORKSPACE"
+      - name: Set app name
+        shell: bash
+        run: |
+          python - <<'PYNAME'
+          from pathlib import Path
+          p = Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml')
+          text = p.read_text(encoding='utf-8')
+          old = 'android:label="Satanachia ncrox"'
+          new = 'android:label="Satanachia Ncrox"'
+          if text.count(old) != 1 or new in text:
+              raise SystemExit('Unexpected application label; refusing to modify')
+          p.write_text(text.replace(old, new), encoding='utf-8')
+          PYNAME
       - name: Static runner preflight
         run: python output/ncrox-ci-work/build_combined.py --self-test
       - name: Create temporary test-signing key
@@ -166,13 +179,21 @@ jobs:
             -keystore "$key" -storepass "$password" -keypass "$password" \
             -alias ncrox-ci-test -dname 'CN=Ncrox CI Test Only' \
             -keyalg RSA -keysize 2048 -validity 2
-      - name: Build isolated test APK
-        run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Ncrox-Git-Python-test.apk
-      - name: Upload disposable-test-key APK artifact
+      - name: Build Satanachia Ncrox
+        run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk
+      - name: Verify app label and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="output/ncrox-ci-work/out/Satanachia-Ncrox.apk"
+          badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -F "application-label:'Satanachia Ncrox'"
+          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel121'"
+      - name: Upload Satanachia Ncrox
         uses: actions/upload-artifact@v4
         with:
-          name: Ncrox-Git-Python-test-apk
-          path: output/ncrox-ci-work/out/Ncrox-Git-Python-test.apk
+          name: Satanachia-Ncrox
+          path: output/ncrox-ci-work/out/Satanachia-Ncrox.apk
           if-no-files-found: error
           retention-days: 7
       - name: Remove ephemeral test key

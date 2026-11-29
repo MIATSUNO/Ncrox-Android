@@ -153,7 +153,7 @@ jobs:
           --bundles .ci-inputs/bundles
           --root "$GITHUB_WORKSPACE"
       - name: Restore verified runner composition (Store excluded)
-        run: python3 output/ncrox-ci-work/restore_composition.py --parts ncrox-integration-review-20261128 --root "$GITHUB_WORKSPACE"
+        run: python3 output/ncrox-ci-work/restore_composition.py/restore_composition.py --parts ncrox-integration-review-20261128 --root "$GITHUB_WORKSPACE"
       - name: Set app name
         shell: bash
         run: |

@@ -227,7 +227,7 @@ jobs:
           paths=[p for _,p in rows]; canonical='lib/python3.14/os.py'; pip='lib/python3.14/site-packages/pip/__main__.py'
           if len(rows)!=1257 or len(set(paths))!=1257: raise SystemExit('runtime manifest duplicate/count mismatch')
           hits=[p for p in paths if PurePosixPath(p).name=='os.py']
-          if len(hits)!=7 or paths.count(canonical)!=1 or paths.count(pip)!=1: raise SystemExit(f'unexpected layout: os.py={hits}')
+          if len(hits)!=1 or paths.count(canonical)!=1 or paths.count(pip)!=1: raise SystemExit(f'unexpected layout: os.py={hits}')
           actual=set()
           for p in root.rglob('*'):
               if p.is_symlink(): raise SystemExit('symlink in payload')

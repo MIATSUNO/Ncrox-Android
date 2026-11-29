@@ -1,0 +1,119 @@
+name: Satanachia Store/pkg source diagnostics
+
+on:
+  push:
+    branches:
+      - ncrox-git-python-ci-20261128
+    paths:
+      - .github/workflows/ncrox-store-diagnostic.yml
+      - ncrox-store-runtime-work-20261128/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-diagnostics:
+    name: Store/pkg host-only tests (no APK build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Reconstruct, validate and extract allowlisted source files
+        shell: bash
+        run: |
+          python - <<'PY'
+          import base64, hashlib, io, json, os, pathlib, shutil, stat, zipfile
+
+          root = pathlib.Path.cwd()
+          source = root / "ncrox-store-runtime-work-20261128"
+          expected_zip_sha256 = "b11964971639f524d77f811f6d39a2988493a4c7dd04d5010b087e2f6393e2d7"
+          encoded = b"".join((source / f"part{i:02d}.b64").read_bytes().strip() for i in range(1, 8))
+          archive = base64.b64decode(encoded, validate=True)
+          actual = hashlib.sha256(archive).hexdigest()
+          if actual != expected_zip_sha256:
+              raise SystemExit(f"Archive digest mismatch: {actual}")
+
+          prefix = "ncrox-store-app-integration/"
+          selected = {
+              "README.md",
+              "pkg.py",
+              "src/org/ncrox/store/PackageStore.java",
+              "src/org/ncrox/store/PinnedPkg.java",
+              "src/org/ncrox/store/PkgCommand.java",
+              "tests/test_integration_contract.py",
+              "tests/test_pkg.py",
+          }
+          safe_rel = lambda n: (bool(n) and not n.startswith("/") and "\\" not in n and
+                                all(part not in ("", ".", "..") for part in n.rstrip("/").split("/")))
+          dest = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ncrox-store-diagnostic"
+          if dest.exists():
+              shutil.rmtree(dest)
+          dest.mkdir(parents=True)
+
+          with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+              infos = zf.infolist()
+              names = [i.filename for i in infos]
+              if len(names) != len(set(names)):
+                  raise SystemExit("Duplicate archive paths rejected")
+              if len(infos) > 100 or sum(i.file_size for i in infos) > 2_000_000:
+                  raise SystemExit("Archive limits exceeded")
+              for info in infos:
+                  if not safe_rel(info.filename):
+                      raise SystemExit(f"Unsafe archive path rejected: {info.filename!r}")
+                  mode = stat.S_IFMT(info.external_attr >> 16)
+                  if mode not in (0, stat.S_IFREG, stat.S_IFDIR):
+                      raise SystemExit(f"Non-regular archive member rejected: {info.filename}")
+                  if info.file_size > 100_000:
+                      raise SystemExit(f"Oversized archive member rejected: {info.filename}")
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP CRC failure: {bad}")
+
+              manifest = json.loads(zf.read(prefix + "overlay-manifest.json"))
+              records = manifest.get("files", [])
+              expected = {r["path"]: r for r in records}
+              if len(expected) != len(records):
+                  raise SystemExit("Duplicate manifest path")
+              for rel, record in expected.items():
+                  if not safe_rel(rel) or rel not in selected | {"apply_to_builder.py", "TRUSTED_INDEX_SHA256.template"}:
+                      raise SystemExit(f"Unexpected manifest path: {rel}")
+                  name = prefix + rel
+                  data = zf.read(name)
+                  if len(data) != record["bytes"] or hashlib.sha256(data).hexdigest() != record["sha256"]:
+                      raise SystemExit(f"Manifest checksum mismatch: {rel}")
+              if set(selected) - set(expected):
+                  raise SystemExit("Required test/source files missing from manifest")
+              for rel in sorted(selected):
+                  target = dest / rel
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(zf.read(prefix + rel))
+
+          report = {
+              "archive_sha256": actual,
+              "archive_entries_checked": len(infos),
+              "manifest_files_verified": len(expected),
+              "allowlisted_files_extracted": len(selected),
+              "extracted_root": str(dest),
+              "apk_built": False,
+              "upstream_builders_executed": False,
+          }
+          (dest / "diagnostic-preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+      - name: Run reviewed host test suite only
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/ncrox-store-diagnostic"
+          PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
+      - name: State test scope
+        if: always()
+        run: |
+          echo "Host source diagnostics only; no Android SDK, app builder, signing, APK output, install or device test." >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,70 @@
+name: Satanachia Store pkg Java gate
+
+on:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths:
+      - .github/workflows/ncrox-store-java.yml
+      - ncrox-store-runtime-work-20261128/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile-and-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Reconstruct verified overlay
+        shell: bash
+        run: |
+          python3 - <<PY
+          import base64,hashlib,io,json,pathlib,stat,zipfile
+          d=pathlib.Path("ncrox-store-runtime-work-20261128")
+          raw=b"".join((d/f"part{i:02d}.b64").read_bytes().strip() for i in range(1,8))
+          archive=base64.b64decode(raw,validate=True)
+          digest=hashlib.sha256(archive).hexdigest()
+          if digest != "b11964971639f524d77f811f6d39a2988493a4c7dd04d5010b087e2f6393e2d7": raise SystemExit("archive SHA-256 mismatch")
+          prefix="ncrox-store-app-integration/"
+          wanted={"src/org/ncrox/store/PackageStore.java","src/org/ncrox/store/PinnedPkg.java","src/org/ncrox/store/PkgCommand.java","android/SatanachiaStorePanel.java","pkg.py","tests/test_pkg.py","tests/test_integration_contract.py"}
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            infos=z.infolist(); names=[x.filename for x in infos]
+            if len(names)!=len(set(names)) or len(infos)>100 or sum(x.file_size for x in infos)>2000000 or z.testzip(): raise SystemExit("ZIP integrity/limits failed")
+            m=json.loads(z.read(prefix+"overlay-manifest.json")); records=m.get("files",[]); by={r["path"]:r for r in records}
+            if len(by)!=len(records) or not wanted<=set(by): raise SystemExit("manifest required files missing")
+            out=pathlib.Path("build/store-overlay")
+            for rel,r in by.items():
+              if rel not in wanted and rel not in {"README.md","apply_to_builder.py","TRUSTED_INDEX_SHA256.template"}: raise SystemExit("unexpected file: "+rel)
+              info=z.getinfo(prefix+rel); mode=stat.S_IFMT(info.external_attr>>16)
+              if mode not in (0,stat.S_IFREG,stat.S_IFDIR): raise SystemExit("nonregular file")
+              data=z.read(prefix+rel)
+              if len(data)!=r["bytes"] or hashlib.sha256(data).hexdigest()!=r["sha256"]: raise SystemExit("manifest mismatch: "+rel)
+              if rel in wanted:
+                p=out/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
+          print("Verified Store/pkg archive and source manifest",digest)
+          PY
+      - name: Install Android API 35 compile stubs
+        run: sdkmanager platforms;android-35
+      - name: Compile genuine Java sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/classes
+          mapfile -d "" files < <(find build/store-overlay/src build/store-overlay/android -name "*.java" -print0)
+          test ${#files[@]} -ge 4
+          javac -encoding UTF-8 -source 8 -target 8 -Xlint:all -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d build/classes "${files[@]}"
+          echo "Compiled ${#files[@]} Java Store/pkg/UI sources against Android API 35"
+      - name: Run preserved host tests
+        run: |
+          cd build/store-overlay
+          python3 -m unittest discover -s tests -v
+      - name: State limits
+        if: always()
+        run: echo "This isolated check does not modify/build an APK, install packages, run downloaded code, or assert Android-device readiness." >> "$GITHUB_STEP_SUMMARY"

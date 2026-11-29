@@ -247,9 +247,8 @@ jobs:
           old='            File pythonHome = stdlib.getParentFile().getParentFile().getCanonicalFile();'
           if s.count(old)!=1: raise SystemExit('pythonHome source mismatch')
           s=s.replace(old,'            File pythonHome = runtime;')
-          old='            String name = stdlib.getName();'
-          if s.count(old)!=1: raise SystemExit('pythonVersion source mismatch')
-          s=s.replace(old,'            String name = stdlib.getParentFile().getName();')
+          a=s.index('    private static String pythonVersion('); b=s.index('\n    private static void requireChild(',a)
+          s=s[:a]+'    private static String pythonVersion(File stdlib) throws IOException {\n        String name = stdlib.getParentFile().getName();\n        if (!name.matches(\"python[0-9]+\\.[0-9]+\")) throw new IOException(\"cannot derive CPython version from verified stdlib location\");\n        return name;\n    }'+s[b:]
           p.write_text(s)
           p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
           if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')

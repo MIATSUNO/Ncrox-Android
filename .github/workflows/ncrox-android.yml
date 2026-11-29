@@ -207,6 +207,56 @@ jobs:
           t = t.replace(before, after).replace('pinned SHA-256, executable APK entry.', 'pinned SHA-256; device execution not verified.')
           q.write_text(t)
           PY
+      - name: Verify Python payload and patch launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import hashlib,re
+          root=Path('output/ncrox-python-integration/overlay/assets/ncrox-python/runtime'); mf=root.parent/'runtime-manifest.sha256'
+          if not root.is_dir() or not mf.is_file(): raise SystemExit('runtime payload missing')
+          rows=[]
+          for line in mf.read_text().splitlines():
+              if not line.strip() or line.lstrip().startswith('#'): continue
+              f=line.split(None,1)
+              if len(f)!=2 or not re.fullmatch(r'[0-9a-f]{64}',f[0]): raise SystemExit('bad manifest row')
+              q=PurePosixPath(f[1])
+              if q.is_absolute() or '..' in q.parts or '\\' in f[1]: raise SystemExit('unsafe runtime path')
+              rows.append((f[0],f[1]))
+          paths=[p for _,p in rows]; canonical='lib/python3.14/os.py'; pip='lib/python3.14/site-packages/pip/__main__.py'
+          if len(rows)!=1257 or len(set(paths))!=1257: raise SystemExit('runtime manifest duplicate/count mismatch')
+          hits=[p for p in paths if PurePosixPath(p).name=='os.py']
+          if len(hits)!=7 or paths.count(canonical)!=1 or paths.count(pip)!=1: raise SystemExit(f'unexpected layout: os.py={hits}')
+          actual=set()
+          for p in root.rglob('*'):
+              if p.is_symlink(): raise SystemExit('symlink in payload')
+              if p.is_file(): actual.add(p.relative_to(root).as_posix())
+          if actual!=set(paths): raise SystemExit('runtime payload incomplete/extra')
+          for h,p in rows:
+              if hashlib.sha256((root/p).read_bytes()).hexdigest()!=h: raise SystemExit('SHA-256 mismatch: '+p)
+          print(f'PASS: {len(rows)} exact assets hashed; 7 os.py; selected {canonical}')
+          p=Path('output/ncrox-python-integration/overlay/PythonCliNativePlan.java'); s=p.read_text(); old='            File stdlib = findUnique(runtime, "os.py");\n            File pipMain = findUnique(runtime, "pip/__main__.py");'
+          new='            File stdlib = new File(runtime, "lib/python3.14/os.py").getCanonicalFile();\n            File pipMain = new File(runtime, "lib/python3.14/site-packages/pip/__main__.py").getCanonicalFile();\n            if (!stdlib.isFile() || !pipMain.isFile()) throw new IOException("canonical Python stdlib/pip entry missing");'
+          if s.count(old)!=1: raise SystemExit('plan source mismatch')
+          s=s.replace(old,new); a=s.index('    private static File findUnique('); b=s.index('    private static String pythonVersion(',a); p.write_text(s[:a]+s[b:])
+          p=Path('output/ncrox-python-integration/overlay/PythonRuntimeAssets.java'); s=p.read_text().replace('import java.util.Locale;','import java.util.Locale;\nimport java.util.HashSet;\nimport java.util.Set;')
+          old='                for (String line : text.split("\\n")) {'; new='                Set<String> seen = new HashSet<>();\n                int count = 0;\n                boolean stdlib = false, pip = false;\n                for (String line : text.split("\\n")) {'
+          if s.count(old)!=1: raise SystemExit('asset loop mismatch')
+          s=s.replace(old,new); old='                    String rel = f[1];\n                    if (rel.startsWith("/")'; new='                    String rel = f[1];\n                    if (!seen.add(rel)) throw new IOException("duplicate asset: " + rel);\n                    count++; stdlib |= rel.equals("lib/python3.14/os.py"); pip |= rel.equals("lib/python3.14/site-packages/pip/__main__.py");\n                    if (rel.startsWith("/")'
+          if s.count(old)!=1: raise SystemExit('asset path mismatch')
+          s=s.replace(old,new); old='                try (FileOutputStream m = new FileOutputStream(new File(stage, ".complete"))) {'; new='                if (count != 1257 || !stdlib || !pip) throw new IOException("incomplete CPython 3.14.10 manifest");\n                try (FileOutputStream m = new FileOutputStream(new File(stage, ".complete"))) {'
+          if s.count(old)!=1: raise SystemExit('completion marker mismatch')
+          p.write_text(s.replace(old,new))
+          p=Path('output/ncrox-python-integration/PythonBashBootstrap.java'); s=p.read_text(); a=s.index('        File home = new File(bash.cwd);'); b=s.index('        return new LinuxRuntime.Launch(bash.exe, bash.cwd, args, envp);',a)+len('        return new LinuxRuntime.Launch(bash.exe, bash.cwd, args, envp);'); body=s[a:b]; wrapped='        try {\n'+''.join('    '+x if x.strip() else x for x in body.splitlines(True))+'\n        } catch (RuntimeException failure) {\n            android.util.Log.e("NcroxPython", "Python setup failed; continuing with Bash without Python commands", failure);\n            return bash;\n        }'; p.write_text(s[:a]+wrapped+s[b:])
+          p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
+          if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')
+          p.write_text(s.replace(old,'package="org.ncrox.parallel122"'))
+          p=Path('output/ncrox-ci-work/build_combined.py'); s=p.read_text()
+          if s.count('org.ncrox.parallel121')!=1: raise SystemExit('builder package pin mismatch')
+          p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel122'))
+          print('PASS: exact canonical lookup, fail-closed extraction, Bash fallback, package 122')
+          PY
       - name: Build Satanachia Ncrox
         run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk
       - name: Verify app label and package
@@ -216,7 +266,7 @@ jobs:
           apk="output/ncrox-ci-work/out/Satanachia-Ncrox.apk"
           badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
           printf '%s\n' "$badging" | grep -F "application-label:'Satanachia Ncrox'"
-          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel121'"
+          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel122'"
       - name: Upload Satanachia Ncrox
         uses: actions/upload-artifact@v4
         with:

@@ -2,6 +2,9 @@ name: Satanachia Ncrox
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - ncrox-git-python-ci-20261128
 
 permissions:
   contents: read
@@ -225,9 +228,7 @@ jobs:
               if q.is_absolute() or '..' in q.parts or '\\' in f[1]: raise SystemExit('unsafe runtime path')
               rows.append((f[0],f[1]))
           paths=[p for _,p in rows]; canonical='lib/python3.14/os.py'; pip='lib/python3.14/site-packages/pip/__main__.py'
-          probe=['lib/python3.14/os.py','lib/python3.14/site-packages/pip/os.py','lib/python3.14/logos.py','lib/python3.14/site-packages/pip/__main__.py','lib/python3.14/site-packages/pip/_vendor/os.pyx','lib/python3.14/site-packages/pip/_vendor/os.pyc','lib/python3.14/site-packages/pip/_vendor/os.py.txt']
-          boundary=[x for x in probe if x=='os.py' or x.endswith('/os.py')]
-          if boundary != ['lib/python3.14/os.py']: raise SystemExit(f'basename-boundary regression: {boundary}')
+          if paths.count(canonical)!=1: raise SystemExit('canonical stdlib path missing or duplicated')
           if len(rows)!=1257 or len(set(paths))!=1257: raise SystemExit('runtime manifest duplicate/count mismatch')
           hits=[p for p in paths if PurePosixPath(p).name=='os.py']
           if len(hits)!=1 or paths.count(canonical)!=1 or paths.count(pip)!=1: raise SystemExit(f'unexpected layout: os.py={hits}')
@@ -242,15 +243,21 @@ jobs:
           p=Path('output/ncrox-python-integration/overlay/PythonCliNativePlan.java'); s=p.read_text(); old='            File stdlib = findUnique(runtime, "os.py");\n            File pipMain = findUnique(runtime, "pip/__main__.py");'
           new='            File stdlib = new File(runtime, "lib/python3.14/os.py").getCanonicalFile();\n            File pipMain = new File(runtime, "lib/python3.14/site-packages/pip/__main__.py").getCanonicalFile();\n            if (!stdlib.isFile() || !pipMain.isFile()) throw new IOException("canonical Python stdlib/pip entry missing");'
           if s.count(old)!=1: raise SystemExit('plan source mismatch')
-          s=s.replace(old,new); a=s.index('    private static File findUnique('); b=s.index('    private static String pythonVersion(',a); p.write_text(s[:a]+s[b:])
-          p=Path('output/ncrox-python-integration/PythonBashBootstrap.java'); s=p.read_text(); a=s.index('        File home = new File(bash.cwd);'); b=s.index('        return new LinuxRuntime.Launch(bash.exe, bash.cwd, args, envp);',a)+len('        return new LinuxRuntime.Launch(bash.exe, bash.cwd, args, envp);'); body=s[a:b]; wrapped='        try {\n'+''.join('    '+x if x.strip() else x for x in body.splitlines(True))+'\n        } catch (RuntimeException failure) {\n            android.util.Log.e("NcroxPython", "Python setup failed; continuing with Bash without Python commands", failure);\n            return bash;\n        }'; p.write_text(s[:a]+wrapped+s[b:])
+          s=s.replace(old,new); a=s.index('    private static File findUnique('); b=s.index('    private static String pythonVersion(',a); s=s[:a]+s[b:]
+          old='            File pythonHome = stdlib.getParentFile().getParentFile().getCanonicalFile();'
+          if s.count(old)!=1: raise SystemExit('pythonHome source mismatch')
+          s=s.replace(old,'            File pythonHome = runtime;')
+          old='            String name = stdlib.getName();'
+          if s.count(old)!=1: raise SystemExit('pythonVersion source mismatch')
+          s=s.replace(old,'            String name = stdlib.getParentFile().getName();')
+          p.write_text(s)
           p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
           if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')
           p.write_text(s.replace(old,'package="org.ncrox.parallel122"'))
           p=Path('output/ncrox-ci-work/build_combined.py'); s=p.read_text()
           if s.count('org.ncrox.parallel121')!=1: raise SystemExit('builder package pin mismatch')
           p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel122'))
-          print('PASS: exact canonical lookup, fail-closed extraction, Bash fallback, package 122')
+          print('PASS: exact canonical lookup, correct prefix/version, fail-closed Python setup, package 122')
           PY
       - name: Build Satanachia Ncrox
         run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk

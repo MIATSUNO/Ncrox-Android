@@ -225,6 +225,9 @@ jobs:
               if q.is_absolute() or '..' in q.parts or '\\' in f[1]: raise SystemExit('unsafe runtime path')
               rows.append((f[0],f[1]))
           paths=[p for _,p in rows]; canonical='lib/python3.14/os.py'; pip='lib/python3.14/site-packages/pip/__main__.py'
+          probe=['lib/python3.14/os.py','lib/python3.14/site-packages/pip/os.py','lib/python3.14/logos.py','lib/python3.14/site-packages/pip/__main__.py','lib/python3.14/site-packages/pip/_vendor/os.pyx','lib/python3.14/site-packages/pip/_vendor/os.pyc','lib/python3.14/site-packages/pip/_vendor/os.py.txt']
+          boundary=[x for x in probe if x=='os.py' or x.endswith('/os.py')]
+          if boundary != ['lib/python3.14/os.py']: raise SystemExit(f'basename-boundary regression: {boundary}')
           if len(rows)!=1257 or len(set(paths))!=1257: raise SystemExit('runtime manifest duplicate/count mismatch')
           hits=[p for p in paths if PurePosixPath(p).name=='os.py']
           if len(hits)!=1 or paths.count(canonical)!=1 or paths.count(pip)!=1: raise SystemExit(f'unexpected layout: os.py={hits}')
@@ -240,14 +243,6 @@ jobs:
           new='            File stdlib = new File(runtime, "lib/python3.14/os.py").getCanonicalFile();\n            File pipMain = new File(runtime, "lib/python3.14/site-packages/pip/__main__.py").getCanonicalFile();\n            if (!stdlib.isFile() || !pipMain.isFile()) throw new IOException("canonical Python stdlib/pip entry missing");'
           if s.count(old)!=1: raise SystemExit('plan source mismatch')
           s=s.replace(old,new); a=s.index('    private static File findUnique('); b=s.index('    private static String pythonVersion(',a); p.write_text(s[:a]+s[b:])
-          p=Path('output/ncrox-python-integration/overlay/PythonRuntimeAssets.java'); s=p.read_text().replace('import java.util.Locale;','import java.util.Locale;\nimport java.util.HashSet;\nimport java.util.Set;')
-          old='                for (String line : text.split("\\n")) {'; new='                Set<String> seen = new HashSet<>();\n                int count = 0;\n                boolean stdlib = false, pip = false;\n                for (String line : text.split("\\n")) {'
-          if s.count(old)!=1: raise SystemExit('asset loop mismatch')
-          s=s.replace(old,new); old='                    String rel = f[1];\n                    if (rel.startsWith("/")'; new='                    String rel = f[1];\n                    if (!seen.add(rel)) throw new IOException("duplicate asset: " + rel);\n                    count++; stdlib |= rel.equals("lib/python3.14/os.py"); pip |= rel.equals("lib/python3.14/site-packages/pip/__main__.py");\n                    if (rel.startsWith("/")'
-          if s.count(old)!=1: raise SystemExit('asset path mismatch')
-          s=s.replace(old,new); old='                try (FileOutputStream m = new FileOutputStream(new File(stage, ".complete"))) {'; new='                if (count != 1257 || !stdlib || !pip) throw new IOException("incomplete CPython 3.14.10 manifest");\n                try (FileOutputStream m = new FileOutputStream(new File(stage, ".complete"))) {'
-          if s.count(old)!=1: raise SystemExit('completion marker mismatch')
-          p.write_text(s.replace(old,new))
           p=Path('output/ncrox-python-integration/PythonBashBootstrap.java'); s=p.read_text(); a=s.index('        File home = new File(bash.cwd);'); b=s.index('        return new LinuxRuntime.Launch(bash.exe, bash.cwd, args, envp);',a)+len('        return new LinuxRuntime.Launch(bash.exe, bash.cwd, args, envp);'); body=s[a:b]; wrapped='        try {\n'+''.join('    '+x if x.strip() else x for x in body.splitlines(True))+'\n        } catch (RuntimeException failure) {\n            android.util.Log.e("NcroxPython", "Python setup failed; continuing with Bash without Python commands", failure);\n            return bash;\n        }'; p.write_text(s[:a]+wrapped+s[b:])
           p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
           if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')

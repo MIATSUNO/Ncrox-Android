@@ -35,7 +35,7 @@ jobs:
           digest=hashlib.sha256(archive).hexdigest()
           if digest != "b11964971639f524d77f811f6d39a2988493a4c7dd04d5010b087e2f6393e2d7": raise SystemExit("archive SHA-256 mismatch")
           prefix="ncrox-store-app-integration/"
-          wanted={"src/org/ncrox/store/PackageStore.java","src/org/ncrox/store/PinnedPkg.java","src/org/ncrox/store/PkgCommand.java","android/SatanachiaStorePanel.java","pkg.py","tests/test_pkg.py","tests/test_integration_contract.py"}
+          wanted={"README.md","src/org/ncrox/store/PackageStore.java","src/org/ncrox/store/PinnedPkg.java","src/org/ncrox/store/PkgCommand.java","android/SatanachiaStorePanel.java","pkg.py","tests/test_pkg.py","tests/test_integration_contract.py"}
           with zipfile.ZipFile(io.BytesIO(archive)) as z:
             infos=z.infolist(); names=[x.filename for x in infos]
             if len(names)!=len(set(names)) or len(infos)>100 or sum(x.file_size for x in infos)>2000000 or z.testzip(): raise SystemExit("ZIP integrity/limits failed")
@@ -43,7 +43,7 @@ jobs:
             if len(by)!=len(records) or not wanted<=set(by): raise SystemExit("manifest required files missing")
             out=pathlib.Path("build/store-overlay")
             for rel,r in by.items():
-              if rel not in wanted and rel not in {"README.md","apply_to_builder.py","TRUSTED_INDEX_SHA256.template"}: raise SystemExit("unexpected file: "+rel)
+              if rel not in wanted and rel not in {"apply_to_builder.py","TRUSTED_INDEX_SHA256.template"}: raise SystemExit("unexpected file: "+rel)
               info=z.getinfo(prefix+rel); mode=stat.S_IFMT(info.external_attr>>16)
               if mode not in (0,stat.S_IFREG,stat.S_IFDIR): raise SystemExit("nonregular file")
               data=z.read(prefix+rel)
@@ -67,4 +67,4 @@ jobs:
           python3 -m unittest discover -s tests -v
       - name: State limits
         if: always()
-        run: echo "This isolated check does not modify/build an APK, install packages, run downloaded code, or assert Android-device readiness." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Isolated compile/contracts only; no APK patch/build, package install or Android-device readiness is claimed." >> "$GITHUB_STEP_SUMMARY"

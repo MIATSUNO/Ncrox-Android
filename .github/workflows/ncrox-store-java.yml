@@ -22,6 +22,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-35
       - name: Reconstruct verified overlay
         shell: bash
         run: |
@@ -50,8 +52,6 @@ jobs:
                 p=out/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
           print("Verified Store/pkg archive and source manifest",digest)
           PY
-      - name: Install Android API 35 compile stubs
-        run: sdkmanager platforms;android-35
       - name: Compile genuine Java sources
         shell: bash
         run: |

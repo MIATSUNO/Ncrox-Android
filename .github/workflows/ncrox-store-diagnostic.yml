@@ -82,8 +82,9 @@ jobs:
               expected = {r["path"]: r for r in records}
               if len(expected) != len(records):
                   raise SystemExit("Duplicate manifest path")
+              allowed = selected | {"apply_to_builder.py", "TRUSTED_INDEX_SHA256.template", "android/SatanachiaStorePanel.java"}
               for rel, record in expected.items():
-                  if not safe_rel(rel) or rel not in selected | {"apply_to_builder.py", "TRUSTED_INDEX_SHA256.template"}:
+                  if not safe_rel(rel) or rel not in allowed:
                       raise SystemExit(f"Unexpected manifest path: {rel}")
                   name = prefix + rel
                   data = zf.read(name)
@@ -101,7 +102,6 @@ jobs:
               "archive_entries_checked": len(infos),
               "manifest_files_verified": len(expected),
               "allowlisted_files_extracted": len(selected),
-              "extracted_root": str(dest),
               "apk_built": False,
               "upstream_builders_executed": False,
           }

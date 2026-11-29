@@ -26,7 +26,7 @@ public class TestMain {
   File base=Files.createTempDirectory("py-plan-test").toFile(), files=new File(base,"files"); files.mkdirs(); File runtime=new File(files,"ncrox-python/runtime-3.14.10");
   File std=new File(runtime,"lib/python3.14/os.py"), pip=new File(runtime,"lib/python3.14/site-packages/pip/__main__.py");write(std,"# authentic CPython layout fixture\n");write(pip,"# pip entry\n");
   File home=new File(files,"home");home.mkdirs(); File nd=new File(base,"lib");nd.mkdirs();File launcher=new File(nd,"libpython_exec.so"),python=new File(nd,"libpython3.14.so"),ext=new File(nd,"libncrox_pyext_math.so");write(launcher,"launcher");launcher.setExecutable(true);write(python,"python");write(ext,"extension");
-  AssetManager a=new AssetManager();a.put("ncrox-python/python-cli-modules.tsv",("math.so\tlibncrox_pyext_math\t"+sha(ext)+"\tPyInit_math\n").getBytes("UTF-8"));
+  AssetManager a=new AssetManager();a.put("ncrox-python/python-cli-modules.tsv",("math.so\tlibncrox_pyext_math.so\t"+sha(ext)+"\tPyInit_math\n").getBytes("UTF-8"));
   ApplicationInfo info=new ApplicationInfo();info.nativeLibraryDir=nd.getAbsolutePath(); Context c=new Context(files,a,info);
   PythonCliNativePlan.Prepared p=PythonCliNativePlan.prepare(c,runtime,home);Map<String,String> env=p.environment();
   ok(new File(env.get("NCROX_PYTHON_HOME")).getCanonicalFile().equals(runtime.getCanonicalFile()),"prefix must equal the installed runtime root");

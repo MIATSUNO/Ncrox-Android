@@ -151,7 +151,7 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Install pinned Android SDK components
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.2.12479018"
       - name: Restore and verify split source bundles
         run: >-
           python output/ncrox-ci-work/restore_inputs.py
@@ -265,17 +265,31 @@ jobs:
           p.write_text(s)
           p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
           if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')
-          m=s.replace(old,'package="org.ncrox.parallel123"')
+          m=s.replace(old,'package="org.ncrox.parallel124"')
           if 'android:versionName=' in m: raise SystemExit('unexpected pre-existing versionName')
           m=m.replace('platformBuildVersionName="15">','platformBuildVersionName="15" android:versionName="1.2.2">')
           p.write_text(m)
           p=Path('output/ncrox-ci-work/build_combined.py'); s=p.read_text()
           if s.count('org.ncrox.parallel121')!=1: raise SystemExit('builder package pin mismatch')
-          p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel123'))
+          p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel124'))
           print('PASS: exact paths, equality-safe prefix, symlink-safe cleanup, package 123')
           PY
       - name: Execute Java Python setup regressions
         run: bash ncrox-python-fix-test.sh "$GITHUB_WORKSPACE"
+      - name: Integrate initial clone
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java')
+          s = p.read_text()
+          anchor = '            return new LinuxRuntime.Launch(launch.exe, launch.cwd, launch.args, entries);'
+          if s.count(anchor) != 1: raise SystemExit('Git launch anchor differs; refusing integration')
+          p.write_text(s.replace(anchor, '            InitialCloneRuntime.schedule(context, git, new File(nativeDir, "libncroxclone.so"), entries);\n' + anchor))
+          PY
+          python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py --self-test
+          python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py
       - name: Build Satanachia Ncrox
         run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk
       - name: Verify app label and package
@@ -285,8 +299,22 @@ jobs:
           apk="output/ncrox-ci-work/out/Satanachia-Ncrox.apk"
           badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
           printf '%s\n' "$badging" | grep -F "application-label:'Satanachia Ncrox'"
-          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel123'"
+          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel124'"
           printf '%s\n' "$badging" | grep -F "versionName='1.2.2'"
+      - name: Verify clone payload and APK integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=output/ncrox-ci-work/out/Satanachia-Ncrox.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c 4 "$apk"
+          python3 - <<'PY'
+          import zipfile, hashlib
+          p='output/ncrox-ci-work/out/Satanachia-Ncrox.apk'
+          with zipfile.ZipFile(p) as z:
+              if 'lib/arm64-v8a/libncroxclone.so' not in z.namelist(): raise SystemExit('clone helper absent')
+              if b'InitialCloneRuntime' not in z.read('classes3.dex'): raise SystemExit('clone runtime absent')
+          print('APK SHA-256:', hashlib.sha256(open(p,'rb').read()).hexdigest())
+          PY
       - name: Upload Satanachia Ncrox
         uses: actions/upload-artifact@v4
         with:

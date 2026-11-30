@@ -34,9 +34,11 @@ class PkgCoreTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix="ncrox-pkg-core-")
         cls.work = pathlib.Path(cls.tmp.name)
-        cls.payload = pathlib.Path(os.path.realpath(shutil.which("python3")))
-        if not cls.payload.is_file():
-            cls.payload = pathlib.Path(os.path.realpath(os.sys.executable))
+        # Build a PIE fixture: runner Python can be ET_EXEC, not ET_DYN.
+        fixture_source = cls.work / "fixture.c"
+        fixture_source.write_text("int main(void){return 0;}\n")
+        cls.payload = cls.work / "fixture"
+        subprocess.run(["cc", "-fPIE", "-pie", str(fixture_source), "-o", str(cls.payload)], check=True)
         cls.probe = cls.work / "probe"
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                         str(SOURCE), "-o", str(cls.probe)], check=True)

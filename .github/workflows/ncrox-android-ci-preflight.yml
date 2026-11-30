@@ -1,0 +1,76 @@
+name: Ncrox Android CI preflight (static only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ncrox-git-python-ci-20261128
+    paths:
+      - .github/workflows/ncrox-android.yml
+      - .github/workflows/ncrox-android-ci-preflight.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncrox-android-ci-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-preflight:
+    name: Validate active CI contract (no app build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Parse both workflow files
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e "YAML.parse_file(\".github/workflows/ncrox-android.yml\"); YAML.parse_file(\".github/workflows/ncrox-android-ci-preflight.yml\")"
+          echo "PASS: active and diagnostic workflow YAML syntax"
+      - name: Check safety and retained pkg/clone CI contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<PY
+          from pathlib import Path
+          import re
+          import sys
+          p = Path(".github/workflows/ncrox-android.yml")
+          text = p.read_text(encoding="utf-8")
+          required = {
+              "selected-branch checkout": "ref: ${{ github.ref }}",
+              "read-only repository permission": "contents: read",
+              "pinned main source": "9ee4241395e22be29969473af824b1a08028b5fb",
+              "pkg remains in Android build": "ncrox-pkg-core-android-v1/pkg_android_build.py",
+              "pkg tests remain in Android build": "unittest discover -s ncrox-pkg-core-android-v1",
+              "clone/pkg chain self-test remains": "patch_clone_pkg_chain.py --root",
+              "initial clone hook remains": "InitialCloneRuntime.schedule(context, git",
+              "parallel package identity": "org.ncrox.parallel124",
+              "test app version": "android:versionName=\"1.2.2\"",
+              "isolated APK output": "build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk",
+              "APK alignment check": "zipalign\" -c 4",
+              "short artifact retention": "retention-days: 7",
+              "ephemeral key stored in runner temp": "$RUNNER_TEMP/ncrox-ci-test.p12",
+              "temporary key is cleaned up": "if: always()",
+          }
+          missing = [label for label, needle in required.items() if needle not in text]
+          if missing:
+              print("FAIL: active workflow lost safety/build contract(s):", *missing, sep="\n - ", file=sys.stderr)
+              raise SystemExit(1)
+          if re.search(r"satan[-_]st|satanst", text, re.IGNORECASE):
+              raise SystemExit("FAIL: incomplete satan-st integration detected in active workflow")
+          if "Satanachia.apk" in text or "package=\"com.ncrox.satanachia\"" in text:
+              raise SystemExit("FAIL: original APK identity/release target referenced")
+          print(f"PASS: {len(required)} static invariants; pkg and initial-clone chain retained")
+          print("PASS: no satan-st overlay, original APK mutation, or release target in active workflow")
+          print("SCOPE: static only; no builder, APK output, signing, install, or device execution")
+          PY
+      - name: State diagnostic scope
+        if: always()
+        run: echo "Static-only contract check; no app build, APK output, signing, release, install, or device test." >> "$GITHUB_STEP_SUMMARY"

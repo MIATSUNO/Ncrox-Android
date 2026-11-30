@@ -95,11 +95,14 @@ static const char *expected_interp(void) {
   return NULL;
 #endif
 }
+static int file_range(uint64_t offset,uint64_t length,uint64_t file_size){
+  return offset<=file_size&&length<=file_size-offset;
+}
 static int elf_ok(int fd) {
   Elf64_Ehdr eh;struct stat st;
-  if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<(off_t)sizeof eh||pread_full(fd,&eh,sizeof eh,0)<0)return 0;
-  if(memcmp(eh.e_ident,ELFMAG,SELFMAG)||eh.e_ident[EI_CLASS]!=ELFCLASS64||eh.e_ident[EI_DATA]!=ELFDATA2LSB||eh.e_ident[EI_VERSION]!=EV_CURRENT||eh.e_version!=EV_CURRENT||eh.e_ehsize!=sizeof eh||eh.e_entry==0)return 0;
-  if(eh.e_type!=ET_EXEC&&eh.e_type!=ET_DYN)return 0;
+  if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<0||(uint64_t)st.st_size<sizeof eh||pread_full(fd,&eh,sizeof eh,0)<0)return 0;
+  if(memcmp(eh.e_ident,ELFMAG,SELFMAG)||eh.e_ident[EI_CLASS]!=ELFCLASS64||eh.e_ident[EI_DATA]!=ELFDATA2LSB||eh.e_ident[EI_VERSION]!=EV_CURRENT||eh.e_version!=EV_CURRENT||eh.e_ehsize!=sizeof eh)return 0;
+  if(eh.e_type!=ET_DYN)return 0;
 #if defined(__aarch64__)
   if(eh.e_machine!=EM_AARCH64)return 0;
 #elif defined(__x86_64__)
@@ -109,14 +112,26 @@ static int elf_ok(int fd) {
 #else
   return 0;
 #endif
-  if(!eh.e_phnum||eh.e_phnum>128||eh.e_phentsize!=sizeof(Elf64_Phdr)||eh.e_phoff>(uint64_t)st.st_size||eh.e_phnum>((uint64_t)st.st_size-eh.e_phoff)/sizeof(Elf64_Phdr))return 0;
-  int saw_interp=0;const char *expected=expected_interp();
+  uint64_t file_size=(uint64_t)st.st_size;
+  if(!eh.e_phnum||eh.e_phnum>128||eh.e_phentsize!=sizeof(Elf64_Phdr)||eh.e_phoff<sizeof eh)return 0;
+  uint64_t phdr_bytes=(uint64_t)eh.e_phnum*(uint64_t)sizeof(Elf64_Phdr);
+  if(!file_range(eh.e_phoff,phdr_bytes,file_size))return 0;
+  int saw_interp=0,saw_exec_entry=0;const char *expected=expected_interp();
   for(uint16_t i=0;i<eh.e_phnum;i++){
     Elf64_Phdr ph;uint64_t off=eh.e_phoff+(uint64_t)i*sizeof ph;
     if(pread_full(fd,&ph,sizeof ph,(off_t)off)<0)return 0;
-    if(ph.p_type!=PT_INTERP)continue;
-    if(saw_interp++||!expected||ph.p_filesz<2||ph.p_filesz>PATH_MAX||ph.p_offset>(uint64_t)st.st_size||ph.p_filesz>(uint64_t)st.st_size-ph.p_offset)return 0;
-    char interp[PATH_MAX+1];if(pread_full(fd,interp,(size_t)ph.p_filesz,(off_t)ph.p_offset)<0)return 0;
-    if(interp[ph.p_filesz-1]!='\0'||strlen(interp)!=(size_t)ph.p_filesz-1||strcmp(interp,expected))return 0;
+    if(ph.p_type==PT_NULL)continue;
+    if(!file_range(ph.p_offset,ph.p_filesz,file_size))return 0;
+    if(ph.p_type==PT_LOAD){
+      if(!ph.p_memsz||ph.p_filesz>ph.p_memsz||ph.p_memsz>UINT64_MAX-ph.p_vaddr)return 0;
+      if((ph.p_flags&~(PF_R|PF_W|PF_X))||!(ph.p_flags&PF_R)||((ph.p_flags&(PF_W|PF_X))==(PF_W|PF_X)))return 0;
+      if(ph.p_align>1&&((ph.p_align&(ph.p_align-1))||ph.p_vaddr%ph.p_align!=ph.p_offset%ph.p_align))return 0;
+      if((ph.p_flags&PF_X)&&eh.e_entry>=ph.p_vaddr&&eh.e_entry-ph.p_vaddr<ph.p_filesz)saw_exec_entry=1;
+    }
+    if(ph.p_type==PT_INTERP){
+      if(saw_interp++||!expected||ph.p_filesz<2||ph.p_filesz>PATH_MAX)return 0;
+      char interp[PATH_MAX+1];if(pread_full(fd,interp,(size_t)ph.p_filesz,(off_t)ph.p_offset)<0)return 0;
+      if(interp[ph.p_filesz-1]!='\0'||strlen(interp)!=(size_t)ph.p_filesz-1||strcmp(interp,expected))return 0;
+    }
   }
-  return 1;
+  return saw_exec_entry;

@@ -2,6 +2,9 @@ name: Ncrox satan-st source diagnostic
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - ncrox-git-python-ci-20261128
 
 permissions:
   contents: read

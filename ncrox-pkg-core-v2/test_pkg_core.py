@@ -2,6 +2,7 @@ import hashlib
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -57,6 +58,63 @@ class PkgCoreTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def install_custom_payload(self, label, data):
+        payload = self.work / f"{label}.elf"
+        payload.write_bytes(data)
+        abi = run(self.probe, "abi").stdout.strip()
+        catalog = catalog_bytes(abi, payload)
+        pin = hashlib.sha256(catalog).hexdigest()
+        binary = self.work / f"{label}-pkg-core"
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                        f'-DPKG_CATALOG_SHA256="{pin}"', str(SOURCE), "-o", str(binary)], check=True)
+        prefix = self.work / f"{label}-prefix"
+        prefix.mkdir()
+        catalog_path = prefix / "etc/satanachia/packages.catalog"
+        catalog_path.parent.mkdir(parents=True)
+        catalog_path.write_bytes(catalog)
+        result = run(binary, "install", "demo.tool", "1.0.0", str(payload), prefix=prefix)
+        return result, prefix
+
+    def test_elf_with_valid_executable_load_and_entry_is_accepted(self):
+        machine = struct.unpack_from("<H", self.payload.read_bytes(), 18)[0]
+        data = valid_load(machine)
+        result, prefix = self.install_custom_payload("valid-elf", data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = prefix / "libexec/satanachia/packages/demo.tool/1.0.0/demo.tool"
+        self.assertEqual(installed.read_bytes(), data)
+
+    def test_elf_without_pt_load_is_rejected(self):
+        machine = struct.unpack_from("<H", self.payload.read_bytes(), 18)[0]
+        data = synthetic_elf(machine, [(4, 0, 120, 0, 0, 4, 4, 4)])
+        result, _ = self.install_custom_payload("no-load-elf", data)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_elf_entry_must_be_inside_executable_load_file_bytes(self):
+        machine = struct.unpack_from("<H", self.payload.read_bytes(), 18)[0]
+        data = synthetic_elf(machine, [(1, 5, 0x1000, 0x10000, 0, 1, 1, 0x1000)], entry=0x20000)
+        result, _ = self.install_custom_payload("entry-outside-elf", data)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_malformed_elf_program_headers_are_rejected(self):
+        machine = struct.unpack_from("<H", self.payload.read_bytes(), 18)[0]
+        malformed = []
+        bad_size = bytearray(valid_load(machine))
+        struct.pack_into("<H", bad_size, 54, 55)
+        malformed.append(bytes(bad_size))
+        bad_offset = bytearray(valid_load(machine))
+        struct.pack_into("<Q", bad_offset, 32, 0xFFFFFFFFFFFFFFFF)
+        malformed.append(bytes(bad_offset))
+        bad_segment_range = bytearray(valid_load(machine))
+        struct.pack_into("<Q", bad_segment_range, 72, 0xFFFFFFFFFFFFFFFF)
+        malformed.append(bytes(bad_segment_range))
+        bad_segment_sizes = bytearray(valid_load(machine))
+        struct.pack_into("<Q", bad_segment_sizes, 96, 2)
+        malformed.append(bytes(bad_segment_sizes))
+        for index, data in enumerate(malformed):
+            with self.subTest(case=index):
+                result, _ = self.install_custom_payload(f"bad-phdr-{index}", data)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_hash_pinned_catalog_install_list_immutable_update_and_remove(self):
         status = run(self.binary, "status", prefix=self.prefix)

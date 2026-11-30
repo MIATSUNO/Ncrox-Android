@@ -87,12 +87,16 @@ def patch_runner(root):
     new=r"+ '    move-result-object p1\n\n    ' + GIT + '\n    move-result-object p1\n\n    ' + PKG + '\n    move-result-object p1')"
     need(h.count(old)==1,'native_hooks setup insertion anchor mismatch')
     h=h.replace(old,new)
-    old='prod=[GITJAVA,bootstrap,*PYJAVA[1:]]'
-    need(b.count(old)==1,'builder DEX source anchor mismatch')
-    b=b.replace(old,"prod=[GITJAVA,bootstrap,*PYJAVA[1:],ROOT/'ncrox-pkg-core-android-v1/PkgRuntime.java']")
-    old="need(all(x in raw for x in (b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan')),'combined DEX missing classes')"
-    need(b.count(old)==1,'builder DEX marker anchor mismatch')
-    b=b.replace(old,"need(all(x in raw for x in (b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan',b'PkgRuntime')),'combined DEX missing classes')")
+    candidates=['prod=[GITJAVA,bootstrap,*PYJAVA[1:]]','prod=[GITJAVA,bootstrap,*PYJAVA[1:],CLONEJAVA]']
+    matches=[x for x in candidates if b.count(x)==1]
+    need(len(matches)==1,'builder DEX source anchor mismatch')
+    old=matches[0]
+    b=b.replace(old,old[:-1]+",ROOT/'ncrox-pkg-core-android-v1/PkgRuntime.java']")
+    markers=["(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan')","(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan',b'InitialCloneRuntime')"]
+    matches=[x for x in markers if b.count(x)==1]
+    need(len(matches)==1,'builder DEX marker anchor mismatch')
+    old=matches[0]
+    b=b.replace(old,old[:-1]+",b'PkgRuntime')")
     old='        apply_python(stage)\n'
     new=("        apply_python(stage)\n        ndk=Path(os.environ.get('ANDROID_NDK_HOME') or (Path(os.environ['ANDROID_HOME'])/'ndk/27.2.12479018'))\n"
          "        from pathlib import Path as _P\n        from sys import path as _sys_path\n"

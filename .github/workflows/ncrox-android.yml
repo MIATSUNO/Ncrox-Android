@@ -173,6 +173,12 @@ jobs:
               raise SystemExit('Unexpected application label; refusing to modify')
           p.write_text(text.replace(old, new), encoding='utf-8')
           PYNAME
+      - name: Integrate pinned pkg core (read-only; no Store)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ncrox-pkg-core-android-v1/pkg_android_build.py --root "$GITHUB_WORKSPACE" --patch-runner
+          python3 -m unittest discover -s ncrox-pkg-core-android-v1 -p 'test_*.py' -v
       - name: Static runner preflight
         run: python output/ncrox-ci-work/build_combined.py --self-test
       - name: Create temporary test-signing key

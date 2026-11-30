@@ -1,0 +1,28 @@
+name: Satanachia pkg core checks
+on:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths:
+      - 'ncrox-pkg-core-v2/**'
+      - '.github/workflows/ncrox-pkg-core-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host regression tests
+        run: python3 -m unittest discover -s ncrox-pkg-core-v2 -p 'test_*.py' -v
+      - name: Compile Android ARM64 Bionic
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018'
+          NDK="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK/aarch64-linux-android29-clang" -std=c11 -O2 -Wall -Wextra -Werror ncrox-pkg-core-v2/pkg_core.c -o "$RUNNER_TEMP/pkg-arm64"
+          "$NDK/llvm-readelf" -h "$RUNNER_TEMP/pkg-arm64"
+          "$NDK/llvm-readelf" -l "$RUNNER_TEMP/pkg-arm64" | grep -F '/system/bin/linker64'

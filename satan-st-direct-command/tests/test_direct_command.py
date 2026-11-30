@@ -166,71 +166,50 @@ class DirectCommandTests(unittest.TestCase):
         self.assertIn('if (!request_android_permission())', c)
         self.assertIn('memcmp(response, "GRANTED\\n", sizeof("GRANTED\\n") - 1) == 0', c)
 
-    def test_smali_patcher_targets_final_git_launch_transform_and_is_idempotent(self):
+    def test_smali_patcher_real_launch_shape_and_idempotence(self):
         import importlib.util
-        spec = importlib.util.spec_from_file_location("direct_smali", ROOT / "apply_direct_command_smali.py")
+        spec = importlib.util.spec_from_file_location("direct_smali", PATCH_PATH)
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
         fixture = ('.class public Lcom/ncrox/satanachia/PtyActivity;\n.super Landroid/app/Activity;\n'
                    '.method private startTerminal(Lcom/ncrox/satanachia/LinuxRuntime$Launch;)V\n'
-                   '    .locals 9\n'
-                   '    invoke-static {p0, p1}, Lorg/ncrox/python/PythonBashBootstrap;->launch(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;\n'
-                   '    move-result-object p1\n'
-                   '    invoke-static {p0, p1}, Lcom/ncrox/satanachia/NativeGitRuntime;->configure(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;\n'
-                   '    move-result-object p1\n'
-                   '    new-instance v0, Lcom/termux/terminal/TerminalSession;\n'
+                   '    .locals 9\n    new-instance v8, Lcom/termux/terminal/TerminalSession;\n'
+                   '    iget-object v2, p1, Lcom/ncrox/satanachia/LinuxRuntime$Launch;->exe:Ljava/lang/String;\n'
+                   '    iget-object v3, p1, Lcom/ncrox/satanachia/LinuxRuntime$Launch;->cwd:Ljava/lang/String;\n'
+                   '    iget-object v4, p1, Lcom/ncrox/satanachia/LinuxRuntime$Launch;->args:[Ljava/lang/String;\n'
+                   '    iget-object v5, p1, Lcom/ncrox/satanachia/LinuxRuntime$Launch;->env:[Ljava/lang/String;\n'
                    '    return-void\n.end method\n')
         patched = mod.patch_activity(fixture)
-        self.assertIn(mod.ON_RESUME_CALL, patched); self.assertIn(mod.ON_PAUSE_CALL, patched)
-        self.assertIn(mod.CONFIGURE_CALL, patched); self.assertNotIn('addPermissionButton', patched)
-        self.assertLess(patched.index("PythonBashBootstrap;->launch"), patched.index(mod.GIT_CONFIGURE_CALL))
-        self.assertLess(patched.index(mod.GIT_CONFIGURE_CALL), patched.index(mod.CONFIGURE_CALL))
-        self.assertLess(patched.index(mod.CONFIGURE_CALL), patched.index("new-instance v0, Lcom/termux/terminal/TerminalSession;"))
+        for call in (mod.ON_RESUME_CALL, mod.ON_PAUSE_CALL, mod.ON_DESTROY_CALL, mod.CONFIGURE_CALL): self.assertIn(call, patched)
+        self.assertLess(patched.index(mod.CONFIGURE_CALL), patched.index(mod.SESSION_ANCHOR))
         self.assertEqual(patched, mod.patch_activity(patched))
-
-    def test_smali_patcher_fails_closed_without_final_git_hook_or_result(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("direct_smali", ROOT / "apply_direct_command_smali.py")
-        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        py_only = ('.class public Lcom/ncrox/satanachia/PtyActivity;\n'
-                   '.method private startTerminal(Lcom/ncrox/satanachia/LinuxRuntime$Launch;)V\n'
-                   '    invoke-static {p0, p1}, Lorg/ncrox/python/PythonBashBootstrap;->launch(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;\n'
-                   '    move-result-object p1\n.end method\n')
-        with self.assertRaisesRegex(mod.PatchError, 'NativeGitRuntime.configure'):
-            mod.patch_activity(py_only)
-        bad_result = py_only.replace(
-            '    move-result-object p1\n.end method',
-            '    invoke-static {p0, p1}, Lcom/ncrox/satanachia/NativeGitRuntime;->configure(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;\n.end method')
-        with self.assertRaisesRegex(mod.PatchError, 'result must immediately feed p1'):
-            mod.patch_activity(bad_result)
+        for bad in (fixture.replace(mod.SESSION_ANCHOR, ''), fixture.replace('->env:[Ljava/lang/String;', '->different:[Ljava/lang/String;'), fixture.replace(mod.SESSION_ANCHOR, mod.SESSION_ANCHOR+'\n'+mod.SESSION_ANCHOR)):
+            with self.assertRaises(mod.PatchError): mod.patch_activity(bad)
 
     def test_actual_git_python_direct_smali_composition(self):
-        import importlib.util, shutil
+        import importlib.util, shutil, sys
         workroot = ROOT.parent
-        builder_path = workroot / "output/ncrox-ci-work/build_combined.py"
-        spec = importlib.util.spec_from_file_location("combined_builder", builder_path)
-        builder = importlib.util.module_from_spec(spec); spec.loader.exec_module(builder)
-        direct_spec = importlib.util.spec_from_file_location("direct_smali", ROOT / "apply_direct_command_smali.py")
-        direct = importlib.util.module_from_spec(direct_spec); direct_spec.loader.exec_module(direct)
+        sys.path.insert(0, str(workroot / 'output/ncrox-ci-work'))
+        import native_hooks
+        spec = importlib.util.spec_from_file_location("direct_smali", PATCH_PATH)
+        direct = importlib.util.module_from_spec(spec); spec.loader.exec_module(direct)
+        base = workroot / 'output/ncrox-original-analysis/apk-patch'
+        overlay = workroot / 'output/ncrox-original-analysis/bash-native-isolated'
         with tempfile.TemporaryDirectory(prefix="satan-st-smali-compose-") as td:
-            stage = pathlib.Path(td)
-            for rel in ("PtyActivity.smali", "NativeBashRuntime.smali", "LinuxRuntime.smali", "LinuxRuntime$Launch.smali"):
-                src = builder.BASE / "smali/com/ncrox/satanachia" / rel
-                dst = stage / "smali/com/ncrox/satanachia" / rel
-                dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, dst)
-            subprocess.run(["patch", "--batch", "--forward", "-p1", "-d", str(stage), "-i", str(builder.PATCH)],
-                           check=True, capture_output=True, text=True)
-            builder.patch_python_smali(stage)
-            bash_path = stage / "smali/com/ncrox/satanachia/NativeBashRuntime.smali"
-            bash_before = bash_path.read_bytes()
+            stage = pathlib.Path(td); package = native_hooks.PACKAGE
+            (stage / package).mkdir(parents=True)
+            for name in (*native_hooks.FILES, 'LinuxRuntime.smali', 'LinuxRuntime$Launch.smali'):
+                shutil.copy2(base / package / name, stage / package / name)
+            native_hooks.apply(stage, overlay)
+            before = (stage / package / 'NativeBashRuntime.smali').read_bytes()
             direct.patch_project(stage)
-            activity = (stage / "smali/com/ncrox/satanachia/PtyActivity.smali").read_text()
-            self.assertLess(activity.index("PythonBashBootstrap;->launch"), activity.index(direct.GIT_CONFIGURE_CALL))
-            self.assertLess(activity.index(direct.GIT_CONFIGURE_CALL), activity.index(direct.CONFIGURE_CALL))
-            self.assertLess(activity.index(direct.CONFIGURE_CALL), activity.index("TerminalSession;-><init>"))
+            activity = (stage / direct.ACTIVITY).read_text()
+            self.assertLess(activity.index(direct.CONFIGURE_CALL), activity.index(direct.SESSION_ANCHOR))
             self.assertEqual(activity, direct.patch_activity(activity))
-            self.assertEqual(bash_before, bash_path.read_bytes(), "direct patch must not alter Bash/login code")
-            self.assertIn('const-string v6, "--login"', bash_before.decode())
-            self.assertNotIn("addPermissionButton", activity)
+            self.assertEqual(before, (stage / package / 'NativeBashRuntime.smali').read_bytes())
+            setup = stage / direct.SETUP; original = setup.read_text()
+            setup.write_text(original.replace('PkgRuntime;->configure(', 'PkgRuntime;->wrong('))
+            with self.assertRaises(direct.PatchError): direct.patch_project(stage)
+            self.assertEqual(activity, (stage / direct.ACTIVITY).read_text())
 
     def test_combined_builder_selects_direct_sources_without_changing_workflow(self):
         builder = (ROOT.parent / "output/ncrox-ci-work/build_combined.py").read_text()

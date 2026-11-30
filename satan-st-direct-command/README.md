@@ -23,3 +23,6 @@ Run `python3 -m unittest discover -s ncrox-satan-st-work/satan-st-direct-command
 5. Check Android distribution policy before public release. Do not publish an untested APK.
 
 The last build-level and device-level validations above remain blockers; no APK was produced by this task.
+
+## Trust boundary
+The local socket checks the peer UID; it does not authenticate one process against another process sharing the application's UID. A same-UID process can impersonate the bridge or client. The bridge is not a security boundary against code already running in the terminal, and a forged reply cannot grant Android system permissions. Do not represent the socket as proof of user consent against same-UID code. Device validation, packaged APK inspection, lifecycle, permission-denial and distribution review remain required.

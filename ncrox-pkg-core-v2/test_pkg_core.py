@@ -30,6 +30,23 @@ def catalog_bytes(abi, payload):
     return ("SATANACHIA-PKG-CATALOG-V1\n" + "".join(rows)).encode()
 
 
+def synthetic_elf(machine, program_headers, entry=0x10000, phoff=64, phentsize=56):
+    data = bytearray(0x1001)
+    ident = bytearray(16)
+    ident[:4] = bytes((0x7f,)) + b"ELF"
+    ident[4:7] = bytes((2, 1, 1))
+    struct.pack_into("<16sHHIQQQIHHHHHH", data, 0, bytes(ident), 3, machine, 1,
+                     entry, phoff, 0, 0, 64, phentsize, len(program_headers), 0, 0, 0)
+    for index, ph in enumerate(program_headers):
+        struct.pack_into("<IIQQQQQQ", data, phoff + index * 56, *ph)
+    data[0x1000] = 0xC3
+    return bytes(data)
+
+
+def valid_load(machine):
+    return synthetic_elf(machine, [(1, 5, 0x1000, 0x10000, 0, 1, 1, 0x1000)])
+
+
 class PkgCoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

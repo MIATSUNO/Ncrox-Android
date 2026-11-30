@@ -11,7 +11,7 @@ required = [
     "9ee4241395e22be29969473af824b1a08028b5fb",
     "ncrox-pkg-core-android-v1/pkg_android_build.py",
     "unittest discover -s ncrox-pkg-core-android-v1",
-    "patch_clone_pkg_chain.py",
+    "ncrox-builder-compat/patch_clone_pkg_chain.py",
     "InitialCloneRuntime.schedule(context, git",
     "org.ncrox.parallel124",
     "1.2.2",

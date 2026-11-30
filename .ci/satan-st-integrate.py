@@ -49,12 +49,12 @@ def apply(path):
     s=s.replace(anchor,anchor+"\n    need(SATAN_ST.is_file() and SATAN_ST_JAVA.is_file() and SATAN_ST_PATCH.is_file(),'satan-st sources missing')",1)
     if s.count('def compile_dex(')!=1: raise SystemExit('compile_dex anchor mismatch')
     s=s.replace('def compile_dex(',FUNCTIONS+'\ndef compile_dex(',1)
-    prod='prod=[GITJAVA,bootstrap,*PYJAVA[1:]]'
-    if s.count(prod)!=1: raise SystemExit('combined Java source list differs')
-    s=s.replace(prod,'prod=[GITJAVA,bootstrap,*PYJAVA[1:],SATAN_ST_JAVA]',1)
-    old="(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan')"
-    if s.count(old)!=1: raise SystemExit('combined DEX assertions differ')
-    s=s.replace(old,"(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan',b'SatanStPermissionBridge')",1)
+    prod="prod=[GITJAVA,bootstrap,*PYJAVA[1:],CLONEJAVA,ROOT/'ncrox-pkg-core-android-v1/PkgRuntime.java']"
+    if s.count(prod)!=1: raise SystemExit('combined clone/pkg Java source list differs')
+    s=s.replace(prod,prod[:-1]+',SATAN_ST_JAVA]',1)
+    old="(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan',b'InitialCloneRuntime',b'PkgRuntime')"
+    if s.count(old)!=1: raise SystemExit('combined clone/pkg DEX assertions differ')
+    s=s.replace(old,old[:-1]+",b'SatanStPermissionBridge')",1)
     call='        apply_python(stage)'
     if s.count(call)!=1: raise SystemExit('composition apply_python hook differs')
     s=s.replace(call,call+'\n        satan_helper=build_satan_st_helper(work)\n        apply_satan_st(stage,satan_helper)',1)

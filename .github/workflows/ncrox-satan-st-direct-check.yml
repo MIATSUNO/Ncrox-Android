@@ -1,0 +1,45 @@
+name: Check satan-st direct command (no APK)
+on:
+  workflow_dispatch:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths:
+      - satan-st-direct-command/**
+      - .github/workflows/ncrox-satan-st-direct-check.yml
+permissions:
+  contents: read
+jobs:
+  android-compile-and-host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android tools
+        run: sdkmanager 'platforms;android-35' 'ndk;27.2.12479018'
+      - name: Compile Java against Android API 35
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 8 -classpath "$ANDROID_HOME/platforms/android-35/android.jar" -d "$RUNNER_TEMP/classes" satan-st-android-bridge/test-stubs/com/ncrox/satanachia/LinuxRuntime.java satan-st-direct-command/android/SatanStPermissionBridge.java
+      - name: Compile native ARM64 helper
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" -std=c11 -Wall -Wextra -Werror -O2 -fPIE -pie satan-st-direct-command/native/satan_st_safe.c -o "$RUNNER_TEMP/satan-st"
+          "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "$RUNNER_TEMP/satan-st" | grep -E 'Machine:.*AArch64'
+      - name: Run standalone host tests
+        run: |
+          python3 - <<'PYTEST'
+          import importlib.util, unittest
+          spec = importlib.util.spec_from_file_location('direct', 'satan-st-direct-command/tests/test_direct_command.py')
+          module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+          excluded = {'test_actual_git_python_direct_smali_composition', 'test_combined_builder_selects_direct_sources_without_changing_workflow'}
+          suite = unittest.TestSuite(module.DirectCommandTests(name) for name in unittest.defaultTestLoader.getTestCaseNames(module.DirectCommandTests) if name not in excluded)
+          if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful(): raise SystemExit(1)
+          PYTEST

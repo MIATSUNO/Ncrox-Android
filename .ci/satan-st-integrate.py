@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Safely inject satan-st into the restored Git/Python/clone/pkg APK builder."""
+"""Safely inject satan-st into the restored Git/Python/clone/pkg APK builder.
+
+The smali patch verifies the final Launch handoff at terminal session creation.
+"""
 from pathlib import Path
 import argparse
 

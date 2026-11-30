@@ -150,7 +150,7 @@ public final class SatanStPermissionBridge {
                 pending = request;
             }
             final Pending requestState = request;
-            boolean posted = MAIN.post(new Runnable(){
+            boolean posted = MAIN.post(new Runnable() {
                 @Override public void run() { openSettingsForRequest(requestState); }
             });
             if (!posted || !request.done.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
@@ -221,7 +221,7 @@ public final class SatanStPermissionBridge {
         try {
             File home = new File(activity.getFilesDir(), "home").getCanonicalFile();
             if (!isSafeDirectory(home)) return original;
-            LinkedHashMap<String, String> env= new LinkedHashMap<>();
+            LinkedHashMap<String, String> env = new LinkedHashMap<>();
             String homeValue = null;
             String pathValue = null;
             for (String item : original.env) {
@@ -281,7 +281,7 @@ public final class SatanStPermissionBridge {
             byte[] header = new byte[20];
             int offset = 0;
             while (offset < header.length) {
-                int count = input.read(header, offset, header.length- offset);
+                int count = input.read(header, offset, header.length - offset);
                 if (count < 0) return false;
                 offset += count;
             }

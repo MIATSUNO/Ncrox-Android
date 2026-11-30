@@ -12,13 +12,13 @@ ON_PAUSE_CALL = f'invoke-static {{p0}}, {BRIDGE}->onActivityPaused(Landroid/app/
 CONFIGURE_CALL = f'invoke-static {{p0, p1}}, {BRIDGE}->configureLaunch(Landroid/app/Activity;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;'
 SUPER_RESUME = 'invoke-super {p0}, Landroid/app/Activity;->onResume()V'
 SUPER_PAUSE = 'invoke-super {p0}, Landroid/app/Activity;->onPause()V'
-# In the composed Git+Python app, this is the final Launch transformer in
-# PtyActivity.startTerminal(). Configure satan-st only after it, not after the
-# earlier Bash/Python wrapper, so the helper sees the effective launch object.
-GIT_CONFIGURE_CALL = ('invoke-static {p0, p1}, Lcom/ncrox/satanachia/NativeGitRuntime;->configure('
-                      'Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)'
-                      'Lcom/ncrox/satanachia/LinuxRuntime$Launch;')
+# Setup produces the final Bash -> Python -> Git -> pkg Launch. The Activity
+# receives it as p1 and must configure it immediately before TerminalSession.
 START_TERMINAL = '.method private startTerminal(Lcom/ncrox/satanachia/LinuxRuntime$Launch;)V'
+ON_DESTROY_CALL = f'invoke-static {{p0}}, {BRIDGE}->onActivityDestroyed(Landroid/app/Activity;)V'
+SUPER_DESTROY = 'invoke-super {p0}, Landroid/app/Activity;->onDestroy()V'
+SESSION_ANCHOR = 'new-instance v8, Lcom/termux/terminal/TerminalSession;'
+SETUP = Path('smali/com/ncrox/satanachia/PtyActivity$Setup.smali')
 
 class PatchError(RuntimeError): pass
 
@@ -56,46 +56,64 @@ def _instruction_after(lines: list[str], index: int) -> tuple[int, str] | None:
 def patch_activity(text: str) -> str:
     text = patch_lifecycle(text, 'onResume', SUPER_RESUME, ON_RESUME_CALL)
     text = patch_lifecycle(text, 'onPause', SUPER_PAUSE, ON_PAUSE_CALL)
+    text = patch_lifecycle(text, 'onDestroy', SUPER_DESTROY, ON_DESTROY_CALL)
 
-    # Resolve only the actual terminal-start method and final Launch transform.
-    # Refuse to guess from the earlier Bash/Python launch wrappers.
-    method_headers = [line for line in text.splitlines() if line.strip() == START_TERMINAL]
-    require(len(method_headers) == 1, 'expected one exact PtyActivity.startTerminal method')
-    start = text.index(method_headers[0])
+    require(text.count(START_TERMINAL) == 1, 'expected one exact PtyActivity.startTerminal method')
+    start = text.index(START_TERMINAL)
     end = text.find('\n.end method', start)
     require(end >= 0, 'unterminated PtyActivity.startTerminal method')
     method_end = end + len('\n.end method')
     method = text[start:method_end]
-    lines = method.splitlines(keepends=True)
-    git_calls = [i for i, line in enumerate(lines) if line.strip() == GIT_CONFIGURE_CALL]
-    require(len(git_calls) == 1, 'expected one final NativeGitRuntime.configure hook in startTerminal')
-    git_result = _instruction_after(lines, git_calls[0])
-    require(git_result is not None and git_result[1] == 'move-result-object p1',
-            'NativeGitRuntime.configure result must immediately feed p1')
-
-    config_calls = [i for i, line in enumerate(lines) if line.strip() == CONFIGURE_CALL]
-    require(text.count(CONFIGURE_CALL) == len(config_calls) and len(config_calls) <= 1,
-            'direct-command configure call is duplicated or outside startTerminal')
-    insert_after = git_result[0]
-    if config_calls:
-        require(config_calls[0] > insert_after, 'direct-command configure precedes final Launch transform')
-        config_result = _instruction_after(lines, config_calls[0])
-        require(config_result is not None and config_result[1] == 'move-result-object p1',
-                'direct-command configure result must be captured in p1')
+    require(method.count(SESSION_ANCHOR) == 1, 'expected one exact TerminalSession anchor')
+    # Demand the real Launch fields in order, so this cannot patch a different code shape.
+    fields = [f'iget-object v{n}, p1, Lcom/ncrox/satanachia/LinuxRuntime$Launch;->{name}:{typ}'
+              for n, name, typ in ((2,'exe','Ljava/lang/String;'), (3,'cwd','Ljava/lang/String;'),
+                                    (4,'args','[Ljava/lang/String;'), (5,'env','[Ljava/lang/String;'))]
+    positions = [method.find(SESSION_ANCHOR)] + [method.find(field) for field in fields]
+    require(all(p >= 0 for p in positions) and positions == sorted(positions)
+            and all(method.count(field) == 1 for field in fields), 'unexpected TerminalSession Launch fields')
+    require(method.count('NativeGitRuntime;->configure(') == 0, 'unexpected Activity Git hook')
+    require(text.count(CONFIGURE_CALL) == method.count(CONFIGURE_CALL) and method.count(CONFIGURE_CALL) <= 1,
+            'direct-command configure call duplicated or outside startTerminal')
+    injected = CONFIGURE_CALL + '\n\n    move-result-object p1\n\n    ' + SESSION_ANCHOR
+    if CONFIGURE_CALL in method:
+        require(method.count(injected) == 1, 'direct-command configure must directly precede session creation')
     else:
-        offset = sum(len(line) for line in lines[:insert_after + 1])
-        method = method[:offset] + '\n    ' + CONFIGURE_CALL + '\n\n    move-result-object p1\n' + method[offset:]
+        method = method.replace(SESSION_ANCHOR, injected, 1)
         text = text[:start] + method + text[method_end:]
 
     require(text.count(ON_RESUME_CALL) == 1 and text.count(ON_PAUSE_CALL) == 1
-            and text.count(CONFIGURE_CALL) == 1, 'direct-command integration calls are not unique')
+            and text.count(ON_DESTROY_CALL) == 1 and text.count(CONFIGURE_CALL) == 1,
+            'direct-command integration calls are not unique')
     require('addPermissionButton' not in text,
             'direct-command patch must not add a permission UI control')
     return text
 
 def patch_project(project: Path) -> None:
     path = project / ACTIVITY
-    require(path.is_file(), f'missing Activity smali: {path}')
+    setup_path = project / SETUP
+    require(path.is_file() and setup_path.is_file(), 'missing Activity or setup smali')
+    setup = setup_path.read_text(encoding='utf-8')
+    name = '.method synthetic lambda$0$com-ncrox-satanachia-PtyActivity$Setup(Landroid/content/Context;)V'
+    require(setup.count(name) == 1, 'unexpected setup method')
+    start = setup.index(name)
+    end = setup.find('\n.end method', start)
+    require(end >= 0, 'unterminated setup method')
+    block = setup[start:end]
+    calls = (
+        'invoke-static {v0}, Lcom/ncrox/satanachia/NativeBashRuntime;->launch(Landroid/content/Context;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;',
+        'invoke-static {v0, p1}, Lorg/ncrox/python/PythonBashBootstrap;->launch(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;',
+        'invoke-static {v0, p1}, Lcom/ncrox/satanachia/NativeGitRuntime;->configure(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;',
+        'invoke-static {v0, p1}, Lorg/ncrox/pkg/PkgRuntime;->configure(Landroid/content/Context;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)Lcom/ncrox/satanachia/LinuxRuntime$Launch;',
+    )
+    positions = [block.find(call) for call in calls]
+    require(all(p >= 0 for p in positions) and positions == sorted(positions)
+            and all(block.count(call) == 1 for call in calls), 'unexpected native setup chain')
+    for call in calls:
+        require(re.match(r'\s*\n\s*move-result-object p1\b', block[block.index(call)+len(call):]) is not None,
+                'setup Launch result does not feed p1')
+    handoff = 'invoke-direct {v1, p0, p1}, Lcom/ncrox/satanachia/PtyActivity$Setup$$ExternalSyntheticLambda1;-><init>(Lcom/ncrox/satanachia/PtyActivity$Setup;Lcom/ncrox/satanachia/LinuxRuntime$Launch;)V'
+    require(block.count(handoff) == 1 and block.index(handoff) > positions[-1], 'setup Launch handoff differs')
     before = path.read_text(encoding='utf-8')
     after = patch_activity(before)
     if after != before: path.write_text(after, encoding='utf-8')

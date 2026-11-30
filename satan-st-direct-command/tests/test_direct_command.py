@@ -164,7 +164,7 @@ class DirectCommandTests(unittest.TestCase):
         c = SOURCE.read_text(encoding="utf-8")
         self.assertNotIn("permission_verified", c); self.assertNotIn("SATAN_ST_PERMISSION_FILE", c)
         self.assertIn('if (!request_android_permission())', c)
-        self.assertIn('strcmp(response, "GRANTED\\n") == 0', c)
+        self.assertIn('memcmp(response, "GRANTED\\n", sizeof("GRANTED\\n") - 1) == 0', c)
 
     def test_smali_patcher_is_idempotent_no_button_and_keeps_login_hook(self):
         import importlib.util
@@ -212,5 +212,108 @@ class DirectCommandTests(unittest.TestCase):
         self.assertIn("apply_direct_command_smali.py", builder)
         self.assertNotIn("satan-st-safe-helper'/'satan_st_safe.c", builder)
         self.assertIn("PythonBashBootstrap", builder); self.assertIn("NativeGitRuntime", builder)
+
+    def test_bridge_peer_is_authenticated_and_not_by_proc_or_reply(self):
+        c = SOURCE.read_text(encoding="utf-8")
+        auth = c.index("static int authenticate_bridge")
+        request = c.index('static const char request[] = "REQUEST_STORAGE_V1\\n"')
+        self.assertLess(auth, request)
+        for token in ("getsockopt(fd, SOL_SOCKET, SO_PEERCRED", "peer.pid <= 0",
+                      "peer.uid != getuid()", "peer.uid != geteuid()"):
+            self.assertIn(token, c)
+        self.assertNotIn("/proc/", c)
+
+    def test_split_extra_bytes_after_grant_are_rejected(self):
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind("\0" + SOCKET_NAME)
+        server.listen(1)
+        done, errors = threading.Event(), []
+
+        def serve():
+            try:
+                conn, _ = server.accept()
+                with conn:
+                    data = b""
+                    while not data.endswith(b"\n") and len(data) < 128:
+                        data += conn.recv(128)
+                    self.assertEqual(b"REQUEST_STORAGE_V1\n", data)
+                    conn.sendall(b"GRANTED\n")
+                    time.sleep(0.1)
+                    conn.sendall(b"EXTRA\n")
+            except Exception as exc: errors.append(repr(exc))
+            finally: done.set(); server.close()
+        threading.Thread(target=serve, daemon=True).start()
+        result = self.run_command()
+        self.assertTrue(done.wait(2)); self.assertEqual([], errors)
+        self.assertEqual(9, result.returncode)
+        self.assertFalse((self.home / "storage").exists())
+
+    def test_native_self_check_and_alias_install_are_safe_and_idempotent(self):
+        probe = subprocess.run([str(self.binary), "--self-check"], capture_output=True, timeout=2)
+        self.assertEqual(0, probe.returncode)
+        native_dir = self.root / "native"
+        native_dir.mkdir(mode=0o700)
+        native = native_dir / "libsatan-st.so"
+        native.write_bytes(b"ELF-test-placeholder")
+        native.chmod(0o700)
+        install = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)],
+                                 capture_output=True, timeout=2)
+        self.assertEqual(0, install.returncode, install.stderr)
+        alias = self.home / "bin" / "satan-st"
+        self.assertTrue(alias.is_symlink()); self.assertEqual(str(native), os.readlink(alias))
+        again = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)],
+                               capture_output=True, timeout=2)
+        self.assertEqual(0, again.returncode, again.stderr)
+        self.assertEqual(str(native), os.readlink(alias))
+
+    def test_alias_installer_preserves_existing_entries_and_rejects_symlink_directories(self):
+        native_dir = self.root / "native"
+        native_dir.mkdir(mode=0o700)
+        native = native_dir / "libsatan-st.so"
+        native.write_bytes(b"ELF-test-placeholder"); native.chmod(0o700)
+        bindir = self.home / "bin"; bindir.mkdir(mode=0o700)
+        existing = bindir / "satan-st"; existing.write_text("keep user file")
+        result = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)],
+                                capture_output=True, timeout=2)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("keep user file", existing.read_text())
+
+        outside = self.root / "outside"; outside.mkdir(mode=0o700)
+        target = outside / "marker"; target.write_text("preserve")
+        (bindir / "satan-st").unlink(); bindir.rmdir()
+        (self.home / "bin").symlink_to(outside, target_is_directory=True)
+        result = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)],
+                                capture_output=True, timeout=2)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("preserve", target.read_text())
+        self.assertFalse((outside / "satan-st").exists())
+
+    def test_launch_configuration_is_best_effort_and_preserves_home_and_path(self):
+        java = JAVA_PATH.read_text(encoding="utf-8")
+        configure = java[java.index("public static LinuxRuntime.Launch configureLaunch"):]
+        self.assertIn("return original;", configure)
+        self.assertIn("if (!installCommand(home, nativeDir)) return original;", configure)
+        self.assertIn('env.put("PATH", pathValue + ":" + binPath)', configure)
+        self.assertNotIn('env.put("HOME"', configure)
+        self.assertNotIn("new IllegalStateException", configure)
+        self.assertIn("original.args.clone()", configure)
+        self.assertIn("!entry.isAbsolute()", configure)
+        self.assertIn("entry.getCanonicalFile().equals(entry.getAbsoluteFile())", configure)
+        self.assertIn('runNative(nativeCommand, "--self-check")', configure)
+        self.assertIn("header[4] == 2", configure)
+        self.assertIn("(header[18] & 255) == 183", configure)
+        self.assertIn("ProcessBuilder(command)", configure)
+        self.assertIn("process.destroyForcibly()", configure)
+
+    def test_settings_return_requires_a_real_pause_and_fresh_api_check(self):
+        java = JAVA_PATH.read_text(encoding="utf-8")
+        self.assertIn("request.settingsWasOpened && request.activityPausedAfterSettings", java)
+        self.assertIn("request.activityPausedAfterSettings = true", java)
+        self.assertIn('request.finish(isStoragePermissionGranted() ? "GRANTED\\n" : "DENIED\\n");', java)
+        self.assertIn("private static final Semaphore CLIENT_LIMIT = new Semaphore(4)", java)
+        self.assertIn("synchronized (LOCK)", java)
+        old = (ROOT / "android" / "SatanStDirectPermissionBridge.java").read_text(encoding="utf-8")
+        self.assertIn("SatanStPermissionBridge.onActivityResumed(activity)", old)
+        self.assertNotIn("new LocalServerSocket", old)
 
 if __name__ == "__main__": unittest.main(verbosity=2)

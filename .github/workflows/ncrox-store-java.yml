@@ -53,19 +53,28 @@ jobs:
                 p=out/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
           print("Verified Store/pkg archive and source manifest",digest)
           PY
-      - name: Enforce fail-closed trust configuration
+      - name: Enforce exact fail-closed trust template
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          expected = ("# FAIL CLOSED TEMPLATE. Replace only after review of a real Satanachia index.\\n"
+                      "# This file is not a usable pin/catalog; do not ship as a package repository.\\n"
+                      "UNCONFIGURED\\n").encode("ascii")
           template = Path("build/store-overlay/TRUSTED_INDEX_SHA256.template")
           if not template.is_file():
               raise SystemExit("trusted-index template missing; refusing integration gate")
-          text = template.read_text(encoding="utf-8")
-          if "UNCONFIGURED" not in text:
-              raise SystemExit("trust pin is no longer explicitly unconfigured; require independent security review before any integration")
-          print("PASS: production trust pin remains UNCONFIGURED; package installation must stay disabled")
+          actual = template.read_bytes()
+          if actual != expected:
+              raise SystemExit("trust template differs from exact disabled state; independent security review required")
+          # Regression probes: no extra comment or valid-looking digest may coexist with the disabled marker.
+          for forged in (expected + b"# sha256: " + b"0"*64 + b"\\n",
+                         expected.replace(b"UNCONFIGURED\\n", b"0"*64 + b"\\n"),
+                         expected.rstrip(b"\\n")):
+              if forged == expected:
+                  raise SystemExit("invalid fail-closed regression fixture")
+          print("PASS: only the exact disabled template is admitted; installation remains blocked")
           PY
       - name: Compile genuine Java sources
         shell: bash

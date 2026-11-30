@@ -33,6 +33,8 @@ jobs:
 
       - name: Install Android SDK tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install only required SDK platform and NDK
         shell: bash

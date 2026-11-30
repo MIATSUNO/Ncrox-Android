@@ -66,15 +66,17 @@ jobs:
           if not template.is_file():
               raise SystemExit("trusted-index template missing; refusing integration gate")
           actual = template.read_bytes()
-          if actual != expected:
+          def accepts(candidate):
+              return candidate == expected
+          if not accepts(actual):
               raise SystemExit("trust template differs from exact disabled state; independent security review required")
-          # Regression probes: no extra comment or valid-looking digest may coexist with the disabled marker.
-          for forged in (expected + b"# sha256: " + b"0"*64 + b"\\n",
-                         expected.replace(b"UNCONFIGURED\\n", b"0"*64 + b"\\n"),
-                         expected.rstrip(b"\\n")):
-              if forged == expected:
-                  raise SystemExit("invalid fail-closed regression fixture")
-          print("PASS: only the exact disabled template is admitted; installation remains blocked")
+          # These probes ensure a digest/comment cannot hide behind the disabled marker.
+          forged = (expected + b"# sha256: " + b"0"*64 + b"\\n",
+                    expected.replace(b"UNCONFIGURED\\n", b"0"*64 + b"\\n"),
+                    expected.rstrip(b"\\n"))
+          if any(accepts(candidate) for candidate in forged):
+              raise SystemExit("fail-closed trust regression: accepted a modified template")
+          print("PASS: exact disabled state accepted; digest/comment mutations rejected")
           PY
       - name: Compile genuine Java sources
         shell: bash

@@ -1,0 +1,28 @@
+name: Initial clone host regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths:
+      - ncrox-initial-clone-host/**
+      - .github/workflows/ncrox-initial-clone-host.yml
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Compile helper and host regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/clone-test"
+          cc -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/clone-test/helper" ncrox-initial-clone-host/ncrox-clone-helper.c
+          javac -J-Xmx256m --release 8 -d "$RUNNER_TEMP/clone-test" ncrox-initial-clone-host/Context.java ncrox-initial-clone-host/InitialCloneRuntime.java ncrox-initial-clone-host/InitialCloneRuntimeHostTest.java
+          java -Xmx256m -cp "$RUNNER_TEMP/clone-test" com.ncrox.satanachia.InitialCloneRuntimeHostTest "$RUNNER_TEMP/clone-test/helper"

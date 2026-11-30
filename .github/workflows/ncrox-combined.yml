@@ -145,13 +145,38 @@ jobs:
         with:
           packages: platform-tools
       - name: Install pinned Android SDK components
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.2.12479018"
       - name: Restore and verify split source bundles
         run: >-
           python output/ncrox-ci-work/restore_inputs.py
           --manifest .ci-inputs/required-inputs.json
           --bundles .ci-inputs/bundles
           --root "$GITHUB_WORKSPACE"
+      - name: Integrate initial clone into isolated build
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          git = Path('output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java')
+          text = git.read_text()
+          old = '            return new LinuxRuntime.Launch(launch.exe, launch.cwd, launch.args, entries);'
+          if text.count(old) != 1: raise SystemExit('Git launch anchor differs; refusing integration')
+          text = text.replace(old, '            InitialCloneRuntime.schedule(context, git, new File(nativeDir, "libncroxclone.so"), entries);\n' + old)
+          git.write_text(text)
+          print('Integrated non-blocking initial clone scheduling')
+          PY
+          python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py --self-test
+          python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('output/ncrox-ci-work/build_combined.py')
+          s = p.read_text()
+          old = "        stage=work/'project'; shutil.copytree(BASE,stage,symlinks=True)"
+          new = old + "\n        manifest=stage/'AndroidManifest.xml'; text=manifest.read_text(); need('package=\"org.ncrox.parallel121\"' in text,'parallel package anchor missing'); manifest.write_text(text.replace('org.ncrox.parallel121','org.ncrox.parallel124'))\n        yml=stage/'apktool.yml'; text=yml.read_text(); yml.write_text(text.replace('org.ncrox.parallel121','org.ncrox.parallel124'))"
+          if s.count(old)!=1: raise SystemExit('isolated project anchor differs')
+          p.write_text(s.replace(old,new))
+          PY
       - name: Static runner preflight
         run: python output/ncrox-ci-work/build_combined.py --self-test
       - name: Create temporary test-signing key
@@ -168,6 +193,21 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 2
       - name: Build isolated test APK
         run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Ncrox-Git-Python-test.apk
+      - name: Verify packaged clone and parallel package
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=output/ncrox-ci-work/out/Ncrox-Git-Python-test.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -n 1 | grep -F "package: name='org.ncrox.parallel124'"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c 4 "$apk"
+          python3 - <<'PY'
+          import zipfile,hashlib
+          p='output/ncrox-ci-work/out/Ncrox-Git-Python-test.apk'
+          with zipfile.ZipFile(p) as z:
+              assert 'lib/arm64-v8a/libncroxclone.so' in z.namelist()
+              assert b'InitialCloneRuntime' in z.read('classes3.dex')
+          print('APK SHA-256:',hashlib.sha256(open(p,'rb').read()).hexdigest())
+          PY
       - name: Upload disposable-test-key APK artifact
         uses: actions/upload-artifact@v4
         with:

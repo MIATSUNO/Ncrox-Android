@@ -12,13 +12,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.provider.Settings;
-import android.system.Os;
 import android.util.Log;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -44,15 +45,19 @@ public final class SatanStPermissionBridge {
         if (activity == null) return;
         resumedActivity = activity;
         Pending request = pending;
-        if (request != null && request.settingsWasOpened) {
-            // The API result on this return is the sole grant authority.
+        if (request != null && request.settingsWasOpened && request.activityPausedAfterSettings) {
+            // The API result after leaving Settings is the sole grant authority.
             request.finish(isStoragePermissionGranted() ? "GRANTED\n" : "DENIED\n");
         }
         startServerOnce();
     }
 
     public static void onActivityPaused(Activity activity) {
-        if (activity != null && resumedActivity == activity) resumedActivity = null;
+        if (activity != null && resumedActivity == activity) {
+            resumedActivity = null;
+            Pending request = pending;
+            if (request != null && request.settingsWasOpened) request.activityPausedAfterSettings = true;
+        }
     }
 
     public static void onActivityDestroyed(Activity activity) {
@@ -111,6 +116,7 @@ public final class SatanStPermissionBridge {
     }
 
     private static void handle(LocalSocket client) {
+        Pending request = null;
         try (LocalSocket socket = client) {
             Credentials peer = socket.getPeerCredentials();
             if (peer == null || peer.getUid() != Process.myUid()) {
@@ -120,25 +126,22 @@ public final class SatanStPermissionBridge {
             socket.setSoTimeout(5000);
             InputStream input = socket.getInputStream();
             byte[] expected = "REQUEST_STORAGE_V1\n".getBytes(StandardCharsets.US_ASCII);
-            boolean valid = true;
             for (byte value : expected) {
                 int received = input.read();
-                if (received < 0 || received != (value & 0xff)) { valid = false; break; }
-            }
-            if (!valid) {
-                write(socket.getOutputStream(), "ERROR\n");
-                return;
+                if (received < 0 || received != (value & 0xff)) {
+                    write(socket.getOutputStream(), "ERROR\n");
+                    return;
+                }
             }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 write(socket.getOutputStream(), "UNSUPPORTED\n");
                 return;
             }
-            // A live Android API check permits the already-granted case without stale state.
             if (isStoragePermissionGranted()) {
                 write(socket.getOutputStream(), "GRANTED\n");
                 return;
             }
-            final Pending request = new Pending(socket.getOutputStream());
+            request = new Pending(socket.getOutputStream());
             synchronized (LOCK) {
                 if (pending != null) {
                     write(socket.getOutputStream(), "BUSY\n");
@@ -146,18 +149,27 @@ public final class SatanStPermissionBridge {
                 }
                 pending = request;
             }
-            boolean posted = MAIN.post(new Runnable() {
-                @Override public void run() { openSettingsForRequest(request); }
+            final Pending requestState = request;
+            boolean posted = MAIN.post(new Runnable(){
+                @Override public void run() { openSettingsForRequest(requestState); }
             });
             if (!posted || !request.done.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 request.finish("TIMEOUT\n");
-            synchronized (LOCK) { if (pending == request) pending = null; }
         } catch (Exception e) {
             Log.w(TAG, "Permission request failed closed", e);
+            if (request != null) request.finish("ERROR\n");
+        } finally {
+            if (request != null) synchronized (LOCK) { if (pending == request) pending = null; }
         }
     }
 
     private static void openSettingsForRequest(Pending request) {
+        synchronized (LOCK) {
+            if (pending != request) {
+                request.finish("TIMEOUT\n");
+                return;
+            }
+        }
         Activity activity = resumedActivity;
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             request.finish("NO_ACTIVITY\n");
@@ -167,12 +179,12 @@ public final class SatanStPermissionBridge {
             request.finish("UNSUPPORTED\n");
             return;
         }
-        // Close the race where Settings was granted before this UI runnable executed.
         if (isStoragePermissionGranted()) {
             request.finish("GRANTED\n");
             return;
         }
         request.settingsWasOpened = true;
+        request.activityPausedAfterSettings = false;
         try {
             Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:" + activity.getPackageName()));
@@ -192,6 +204,7 @@ public final class SatanStPermissionBridge {
         final OutputStream output;
         final CountDownLatch done = new CountDownLatch(1);
         volatile boolean settingsWasOpened;
+        volatile boolean activityPausedAfterSettings;
         Pending(OutputStream output) { this.output = output; }
         synchronized void finish(String response) {
             if (done.getCount() == 0) return;
@@ -201,40 +214,40 @@ public final class SatanStPermissionBridge {
         }
     }
 
-    /** Add the command alias to PATH, preserving Bash exe/cwd/argv and all existing env. */
+    /** Safely add only the alias; any configuration failure leaves Bash launch unchanged. */
     public static LinuxRuntime.Launch configureLaunch(Activity activity, LinuxRuntime.Launch original) {
         if (activity == null || original == null || original.env == null || original.args == null)
-            throw new IllegalArgumentException("activity and complete launch required");
+            return original;
         try {
             File home = new File(activity.getFilesDir(), "home").getCanonicalFile();
-            if (!home.isDirectory()) throw new IOException("private Bash home unavailable");
-            String currentHome = null;
-            String currentPath = "";
-            LinkedHashMap<String, String> env = new LinkedHashMap<>();
+            if (!isSafeDirectory(home)) return original;
+            LinkedHashMap<String, String> env= new LinkedHashMap<>();
+            String homeValue = null;
+            String pathValue = null;
             for (String item : original.env) {
+                if (item == null) return original;
                 int equals = item.indexOf('=');
-                if (equals <= 0) throw new IllegalArgumentException("malformed launch environment entry");
+                if (equals <= 0) return original;
                 String key = item.substring(0, equals);
                 String value = item.substring(equals + 1);
-                if ("HOME".equals(key)) currentHome = value;
-                if ("PATH".equals(key)) currentPath = value;
+                if (env.containsKey(key)) return original;
                 env.put(key, value);
+                if ("HOME".equals(key)) homeValue = value;
+                if ("PATH".equals(key)) pathValue = value;
             }
-            if (currentHome != null && (!new File(currentHome).isAbsolute()
-                    || !new File(currentHome).getCanonicalFile().equals(home)))
-                throw new IllegalStateException("Bash HOME differs from app-private home");
-            env.put("HOME", home.getAbsolutePath());
+            // Never repair/replace HOME. Only augment the exact app-private Bash HOME.
+            if (homeValue == null || !homeValue.equals(home.getPath())
+                    || pathValue == null || !isSafePath(pathValue)) return original;
+
             File nativeDir = new File(activity.getApplicationInfo().nativeLibraryDir);
-            if (!installCommand(home, nativeDir))
-                Log.w(TAG, "satan-st alias not installed; existing files were preserved");
+            if (!installCommand(home, nativeDir)) return original;
             File bin = new File(home, "bin").getCanonicalFile();
-            boolean alreadyInPath = false;
-            for (String part : currentPath.split(":", -1))
-                if (part.equals(bin.getAbsolutePath())) alreadyInPath = true;
-            String path = alreadyInPath || currentPath.length() == 0
-                    ? (alreadyInPath ? currentPath : bin.getAbsolutePath())
-                    : bin.getAbsolutePath() + ":" + currentPath;
-            env.put("PATH", path);
+            String binPath = bin.getPath();
+            for (String part : pathValue.split(":", -1))
+                if (part.equals(binPath)) return original;
+
+            // Append, never prepend: existing command resolution order is preserved.
+            env.put("PATH", pathValue + ":" + binPath);
             String[] envp = new String[env.size()];
             int index = 0;
             for (Map.Entry<String, String> entry : env.entrySet())
@@ -242,31 +255,94 @@ public final class SatanStPermissionBridge {
             return new LinuxRuntime.Launch(original.exe, original.cwd, original.args.clone(), envp);
         } catch (Exception | LinkageError e) {
             Log.w(TAG, "Could not configure satan-st; Bash launch inputs remain untouched", e);
-            if (e instanceof RuntimeException) throw (RuntimeException) e;
-            throw new IllegalStateException("satan-st launch configuration failed closed", e);
+            return original;
         }
     }
 
-    /** Install only a fresh alias; never replace any existing user entry. */
+    private static boolean isSafeDirectory(File directory) throws IOException {
+        return directory.isDirectory() && !Files.isSymbolicLink(directory.toPath())
+                && directory.getCanonicalFile().equals(directory.getAbsoluteFile());
+    }
+
+    private static boolean isSafePath(String path) throws IOException {
+        if (path.length() == 0) return false;
+        for (String part : path.split(":", -1)) {
+            if (part.length() == 0) return false;
+            File entry = new File(part);
+            if (!entry.isAbsolute() || !entry.getCanonicalFile().equals(entry.getAbsoluteFile()))
+                return false;
+        }
+        return true;
+    }
+
+    private static boolean isArm64Pie(File file) {
+        if (!file.isFile() || !file.canExecute() || Files.isSymbolicLink(file.toPath())) return false;
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] header = new byte[20];
+            int offset = 0;
+            while (offset < header.length) {
+                int count = input.read(header, offset, header.length- offset);
+                if (count < 0) return false;
+                offset += count;
+            }
+            return (header[0] & 255) == 0x7f && header[1] == 'E' && header[2] == 'L'
+                    && header[3] == 'F' && header[4] == 2 && header[5] == 1
+                    && header[16] == 3 && header[17] == 0
+                    && (header[18] & 255) == 183 && header[19] == 0;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean runNative(File executable, String... arguments) {
+        java.lang.Process process = null;
+        try {
+            String[] command = new String[arguments.length + 1];
+            command[0] = executable.getAbsolutePath();
+            System.arraycopy(arguments, 0, command, 1, arguments.length);
+            process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            try (InputStream output = process.getInputStream()) {
+                byte[] buffer = new byte[256];
+                int total = 0;
+                int count;
+                while ((count = output.read(buffer)) >= 0) {
+                    total += count;
+                    if (total > 4096) return false;
+                }
+            }
+            return process.exitValue() == 0;
+        } catch (Exception | LinkageError e) {
+            if (process != null) process.destroyForcibly();
+            return false;
+        }
+    }
+
+    /** Create only a fresh, verified symlink via the helper's openat/symlinkat path. */
     public static boolean installCommand(File home, File nativeLibraryDir) {
         if (home == null || nativeLibraryDir == null) return false;
         try {
             File canonicalHome = home.getCanonicalFile();
-            if (!canonicalHome.isDirectory() || !canonicalHome.equals(home.getAbsoluteFile())) return false;
+            File canonicalNativeDir = nativeLibraryDir.getCanonicalFile();
+            if (!isSafeDirectory(canonicalHome) || !isSafeDirectory(canonicalNativeDir)
+                    || !canonicalHome.equals(home.getAbsoluteFile())
+                    || !canonicalNativeDir.equals(nativeLibraryDir.getAbsoluteFile())) return false;
+            File nativeCommand = new File(canonicalNativeDir, "libsatan-st.so").getAbsoluteFile();
+            if (!nativeCommand.getCanonicalFile().equals(nativeCommand) || !isArm64Pie(nativeCommand))
+                return false;
+            // Detects extractNativeLibs/noexec/ELF-loader failures without touching the terminal launch.
+            if (!runNative(nativeCommand, "--self-check")) return false;
+            if (!runNative(nativeCommand, "--install-alias", canonicalHome.getPath(), nativeCommand.getPath()))
+                return false;
             File bin = new File(canonicalHome, "bin");
-            if (!bin.exists() && !bin.mkdir()) return false;
-            if (!bin.isDirectory() || !bin.getCanonicalFile().equals(bin.getAbsoluteFile())) return false;
             File command = new File(bin, "satan-st");
-            File nativeCommand = new File(nativeLibraryDir.getCanonicalFile(), "libsatan-st.so");
-            if (!nativeCommand.isFile() || !nativeCommand.canExecute()) return false;
-            if (command.exists() || java.nio.file.Files.isSymbolicLink(command.toPath()))
-                return java.nio.file.Files.isSymbolicLink(command.toPath())
-                        && command.getCanonicalFile().equals(nativeCommand.getCanonicalFile());
-            Os.symlink(nativeCommand.getAbsolutePath(), command.getAbsolutePath());
-            return java.nio.file.Files.isSymbolicLink(command.toPath())
-                    && command.getCanonicalFile().equals(nativeCommand.getCanonicalFile());
+            return isSafeDirectory(bin) && Files.isSymbolicLink(command.toPath())
+                    && command.getCanonicalFile().equals(nativeCommand);
         } catch (Exception | LinkageError e) {
-            Log.w(TAG, "Could not install command alias; existing files were preserved", e);
+            Log.w(TAG, "Could not install satan-st; existing files were preserved", e);
             return false;
         }
     }

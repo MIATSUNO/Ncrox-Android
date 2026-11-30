@@ -9,6 +9,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -28,6 +30,8 @@ final class InitialCloneRuntime {
     static final String REPOSITORY = "https://github.com/N3CR0-X/ncrox.git";
     static final String DESTINATION = "ncrox";
     static final String LOG_NAME = "ncrox-initial-clone.log";
+    static final String ATTEMPT_FILE = "ncrox-initial-clone-attempts";
+    static final int MAX_ATTEMPTS = 3;
     static final long TIMEOUT_MS = 10L * 60L * 1000L;
     private static final long KILL_GRACE_MS = 2000L;
     private static final int MAX_LOG_BYTES = 256 * 1024;
@@ -59,7 +63,12 @@ final class InitialCloneRuntime {
                 try {
                     if (helper == null || !helper.isFile() || !helper.canExecute())
                         throw new IOException("clone helper missing or not executable");
-                    performClone(files, git, helper, configuredEnvironment, new GroupProcessStarter(helper), TIMEOUT_MS);
+                    File target = new File(files, DESTINATION);
+                if (!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) && !claimAttempt(files)) {
+                    new LogWriter(files).line("ATTEMPT_LIMIT_REACHED max=" + MAX_ATTEMPTS + "; destination preserved");
+                    return;
+                }
+                performClone(files, git, helper, configuredEnvironment, new GroupProcessStarter(helper), TIMEOUT_MS);
                 } catch (Exception ignored) {
                     // performClone records ordinary failures; never fail terminal startup.
                 } finally {
@@ -74,6 +83,23 @@ final class InitialCloneRuntime {
             SCHEDULED.set(false);
             try { new LogWriter(files).line("SCHEDULE_FAILED " + safeMessage(e)); }
             catch (Exception ignored) {}
+        }
+    }
+
+    /** Persistent, serialized retry budget; unsafe state fails closed. */
+    static boolean claimAttempt(File filesDir) throws IOException {
+        Path root = filesDir.toPath().toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("filesDir is missing or unsafe");
+        Path state = root.resolve(ATTEMPT_FILE);
+        try (FileChannel channel = FileChannel.open(state, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); FileLock lock = channel.lock()) {
+            if (channel.size() > 8) throw new IOException("clone attempt state invalid");
+            ByteBuffer data = ByteBuffer.allocate(9); channel.position(0); while (channel.read(data) > 0) { } data.flip();
+            String text = StandardCharsets.US_ASCII.decode(data).toString().trim(); int used = 0;
+            if (!text.isEmpty()) { try { used = Integer.parseInt(text); } catch (NumberFormatException e) { throw new IOException("clone attempt state invalid", e); } }
+            if (used < 0 || used > MAX_ATTEMPTS) throw new IOException("clone attempt state out of range");
+            if (used >= MAX_ATTEMPTS) return false;
+            byte[] next = Integer.toString(used + 1).getBytes(StandardCharsets.US_ASCII); channel.truncate(0); channel.position(0);
+            ByteBuffer output = ByteBuffer.wrap(next); while (output.hasRemaining()) channel.write(output); channel.force(true); return true;
         }
     }
 
@@ -132,8 +158,8 @@ final class InitialCloneRuntime {
                 process.destroyForcibly();
                 boolean rootStopped = process.waitFor(KILL_GRACE_MS, TimeUnit.MILLISECONDS);
                 drain.join(KILL_GRACE_MS);
-                if (process instanceof GroupManagedProcess
-                        && (!((GroupManagedProcess) process).terminationVerified() || rootStopped)) {
+                if (!rootStopped || (process instanceof GroupManagedProcess
+                        && !((GroupManagedProcess) process).terminationVerified())) {
                     log.line("FAILED timeout termination unverified; staging retained: " + stage.getName());
                     return "TIMEOUT_UNVERIFIED";
                 }

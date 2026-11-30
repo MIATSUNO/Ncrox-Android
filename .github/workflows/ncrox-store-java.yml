@@ -59,9 +59,9 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          expected = ("# FAIL CLOSED TEMPLATE. Replace only after review of a real Satanachia index.\\n"
-                      "# This file is not a usable pin/catalog; do not ship as a package repository.\\n"
-                      "UNCONFIGURED\\n").encode("ascii")
+          expected = ("# FAIL CLOSED TEMPLATE. Replace only after review of a real Satanachia index.\n"
+                      "# This file is not a usable pin/catalog; do not ship as a package repository.\n"
+                      "UNCONFIGURED\n").encode("ascii")
           template = Path("build/store-overlay/TRUSTED_INDEX_SHA256.template")
           if not template.is_file():
               raise SystemExit("trusted-index template missing; refusing integration gate")
@@ -70,10 +70,9 @@ jobs:
               return candidate == expected
           if not accepts(actual):
               raise SystemExit("trust template differs from exact disabled state; independent security review required")
-          # These probes ensure a digest/comment cannot hide behind the disabled marker.
-          forged = (expected + b"# sha256: " + b"0"*64 + b"\\n",
-                    expected.replace(b"UNCONFIGURED\\n", b"0"*64 + b"\\n"),
-                    expected.rstrip(b"\\n"))
+          forged = (expected + b"# sha256: " + b"0"*64 + b"\n",
+                    expected.replace(b"UNCONFIGURED\n", b"0"*64 + b"\n"),
+                    expected.rstrip(b"\n"))
           if any(accepts(candidate) for candidate in forged):
               raise SystemExit("fail-closed trust regression: accepted a modified template")
           print("PASS: exact disabled state accepted; digest/comment mutations rejected")

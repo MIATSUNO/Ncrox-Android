@@ -20,11 +20,15 @@
 #ifndef O_DIRECTORY
 #error "O_DIRECTORY is required"
 #endif
+#ifndef SO_PEERCRED
+#error "SO_PEERCRED is required to authenticate the permission bridge"
+#endif
 
 #define TARGET "/storage/emulated/0"
 #define STORAGE_NAME "storage"
 #define LINK_NAME "shared"
 #define MAX_LINK_TARGET 256
+#define SOCKET_NAME "ncrox.satanachia.satan-st.permission.v1"
 
 static void report_errno(const char *what) {
     fprintf(stderr, "satan-st-safe: %s: %s\n", what, strerror(errno));
@@ -74,15 +78,13 @@ static int open_home_dir(const char *path) {
 static int owned_directory(int fd, uid_t owner) {
     struct stat st;
     if (fstat(fd, &st) < 0) return -1;
-    if (!S_ISDIR(st.st_mode) || st.st_uid != owner) {
+    if (!S_ISDIR(st.st_mode) || st.st_uid != owner || (st.st_mode & 0022) != 0) {
         errno = EPERM;
         return -1;
     }
     return 0;
 }
 
-/* O_PATH|O_NOFOLLOW pins the symlink inode itself; empty-path readlinkat
- * reads that pinned inode even if its directory entry is concurrently changed. */
 #ifdef SATAN_ST_TESTING
 /* Compile-time-only race synchronization; absent from production/Android builds. */
 static void test_pause_after_open(void) {
@@ -124,20 +126,49 @@ static int existing_link_is_target(int dirfd) {
     return -1;
 }
 
-/* Ask the in-process Android Activity. GRANTED is returned only after a fresh
- * Environment.isExternalStorageManager() check by Java (before/after Settings).
- * No cached file/object is accepted as permission authority. */
+static int authenticate_bridge(int fd) {
+    struct ucred peer;
+    socklen_t length = sizeof(peer);
+    memset(&peer, 0, sizeof(peer));
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) < 0) return 0;
+    /* Kernel peer credentials, not /proc or a socket reply, authenticate the server. */
+    if (length != sizeof(peer) || peer.pid <= 0 || peer.uid != getuid() || peer.uid != geteuid()) {
+        errno = EACCES;
+        return 0;
+    }
+    return 1;
+}
+
+/* Require the bridge to close after one exact response; suffixes are rejected. */
+static int read_exact_grant(int fd) {
+    char response[32];
+    size_t used = 0;
+    for (;;) {
+        if (used == sizeof(response)) return 0;
+        ssize_t n = read(fd, response + used, sizeof(response) - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return 0;
+        if (n == 0) break;
+        used += (size_t)n;
+    }
+    return used == sizeof("GRANTED\n") - 1 &&
+            memcmp(response, "GRANTED\n", sizeof("GRANTED\n") - 1) == 0;
+}
+
 static int request_android_permission(void) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return 0;
     struct timeval timeout = { .tv_sec = 300, .tv_usec = 0 };
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
+        close(fd);
+        return 0;
+    }
 
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
-    static const char socket_name[] = "ncrox.satanachia.satan-st.permission.v1";
+    static const char socket_name[] = SOCKET_NAME;
     if (sizeof(socket_name) > sizeof(address.sun_path)) {
         close(fd); errno = ENAMETOOLONG; return 0;
     }
@@ -156,6 +187,8 @@ static int request_android_permission(void) {
         while (nanosleep(&pause, &pause) < 0 && errno == EINTR) {}
     }
     if (!connected) { close(fd); return 0; }
+    if (!authenticate_bridge(fd)) { close(fd); return 0; }
+
     static const char request[] = "REQUEST_STORAGE_V1\n";
     size_t sent = 0;
     while (sent < sizeof(request) - 1) {
@@ -164,23 +197,89 @@ static int request_android_permission(void) {
         if (n <= 0) { close(fd); return 0; }
         sent += (size_t)n;
     }
-    char response[32];
-    size_t used = 0;
-    while (used < sizeof(response) - 1) {
-        ssize_t n = read(fd, response + used, sizeof(response) - 1 - used);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        used += (size_t)n;
-        if (memchr(response, '\n', used)) break;
-    }
+    int granted = read_exact_grant(fd);
     close(fd);
-    response[used] = '\0';
-    return strcmp(response, "GRANTED\n") == 0;
+    return granted;
 }
 
-int main(void) {
-    /* Always ask the app bridge for a fresh OS decision. Cached receipts and
-     * environment variables are deliberately ignored. */
+static int inspect_regular_executable(const char *path) {
+    if (!path || path[0] != '/') { errno = EINVAL; return -1; }
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path || slash[1] == '\0') { errno = EINVAL; return -1; }
+    size_t parent_len = (size_t)(slash - path);
+    if (parent_len >= PATH_MAX) { errno = ENAMETOOLONG; return -1; }
+    char parent[PATH_MAX];
+    memcpy(parent, path, parent_len);
+    parent[parent_len] = '\0';
+    int dirfd = open_home_dir(parent);
+    if (dirfd < 0) return -1;
+    struct stat st;
+    int result = fstatat(dirfd, slash + 1, &st, AT_SYMLINK_NOFOLLOW);
+    int saved = errno;
+    close(dirfd);
+    if (result < 0) { errno = saved; return -1; }
+    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0111) == 0) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+static int install_alias(const char *home, const char *native_command) {
+    if (!native_command || native_command[0] != '/') { errno = EINVAL; return 1; }
+    if (inspect_regular_executable(native_command) < 0) {
+        report_errno("native helper path is not a regular executable");
+        return 1;
+    }
+
+    int homefd = open_home_dir(home);
+    if (homefd < 0 || owned_directory(homefd, geteuid()) < 0) {
+        report_errno("HOME is not a safe app-private directory");
+        if (homefd >= 0) close(homefd);
+        return 1;
+    }
+    if (mkdirat(homefd, "bin", 0700) < 0 && errno != EEXIST) {
+        report_errno("could not create HOME/bin");
+        close(homefd);
+        return 1;
+    }
+    int binfd = openat(homefd, "bin", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (binfd < 0 || owned_directory(binfd, geteuid()) < 0) {
+        report_errno("HOME/bin is not a safe directory");
+        if (binfd >= 0) close(binfd);
+        close(homefd);
+        return 1;
+    }
+    if (symlinkat(native_command, binfd, "satan-st") < 0) {
+        if (errno != EEXIST) {
+            report_errno("could not create HOME/bin/satan-st");
+            close(binfd); close(homefd); return 1;
+        }
+        struct stat link_st;
+        char link_value[PATH_MAX];
+        ssize_t n = readlinkat(binfd, "satan-st", link_value, sizeof(link_value));
+        if (fstatat(binfd, "satan-st", &link_st, AT_SYMLINK_NOFOLLOW) < 0 ||
+            !S_ISLNK(link_st.st_mode) || n != (ssize_t)strlen(native_command) ||
+            memcmp(link_value, native_command, (size_t)n) != 0) {
+            fprintf(stderr, "satan-st: existing HOME/bin/satan-st preserved\n");
+            close(binfd); close(homefd); return 1;
+        }
+    }
+    close(binfd);
+    close(homefd);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    /* No-write runtime probe: verifies the packaged ELF can actually execute. */
+    if (argc == 2 && strcmp(argv[1], "--self-check") == 0) return 0;
+    /* Install only with a fresh directory-FD/symlinkat path; never overwrite. */
+    if (argc == 4 && strcmp(argv[1], "--install-alias") == 0)
+        return install_alias(argv[2], argv[3]);
+    if (argc != 1) {
+        fprintf(stderr, "satan-st: unsupported invocation\n");
+        return 2;
+    }
     if (!request_android_permission()) {
         fprintf(stderr, "satan-st: acesso não concedido ou ponte indisponível; nada foi alterado\n");
         return 9;
@@ -193,7 +292,7 @@ int main(void) {
         return 2;
     }
     if (owned_directory(homefd, uid) < 0) {
-        report_errno("HOME não é diretório de propriedade do usuário efetivo");
+        report_errno("HOME não é diretório seguro de propriedade do usuário efetivo");
         close(homefd);
         return 3;
     }
@@ -203,9 +302,6 @@ int main(void) {
         close(homefd);
         return 4;
     }
-
-    /* NOFOLLOW rejects a symlink present at lookup time. Holding storagefd
-     * pins the directory against subsequent rename/replacement races. */
     int storagefd = openat(homefd, STORAGE_NAME,
                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (storagefd < 0) {
@@ -214,7 +310,7 @@ int main(void) {
         return 5;
     }
     if (owned_directory(storagefd, uid) < 0) {
-        report_errno("~/storage não pertence ao usuário efetivo");
+        report_errno("~/storage não pertence ao usuário ou permite escrita insegura");
         close(storagefd);
         close(homefd);
         return 6;
@@ -222,32 +318,22 @@ int main(void) {
 #ifdef SATAN_ST_TESTING
     test_pause_after_open();
 #endif
-
     if (symlinkat(TARGET, storagefd, LINK_NAME) == 0) {
         puts("link ~/storage/shared criado com segurança");
-        close(storagefd);
-        close(homefd);
-        return 0;
+        close(storagefd); close(homefd); return 0;
     }
     if (errno != EEXIST) {
         report_errno("não foi possível criar ~/storage/shared");
-        close(storagefd);
-        close(homefd);
-        return 7;
+        close(storagefd); close(homefd); return 7;
     }
-
     int state = existing_link_is_target(storagefd);
     if (state == 1) {
         puts("link ~/storage/shared já existe; nada alterado");
-        close(storagefd);
-        close(homefd);
-        return 0;
+        close(storagefd); close(homefd); return 0;
     }
     if (errno == EEXIST)
         fprintf(stderr, "satan-st-safe: ~/storage/shared já existe e não será substituído\n");
     else
         report_errno("não foi possível validar ~/storage/shared");
-    close(storagefd);
-    close(homefd);
-    return 8;
+    close(storagefd); close(homefd); return 8;
 }

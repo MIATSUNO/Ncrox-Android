@@ -177,7 +177,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 ncrox-pkg-core-android-v1/pkg_android_build.py --root "$GITHUB_WORKSPACE" --patch-runner
+          python3 ncrox-pkg-core-android-v1/pkg_android_build.py --root "$GITHUB_WORKSPACE"
           python3 -m unittest discover -s ncrox-pkg-core-android-v1 -p 'test_*.py' -v
       - name: Static runner preflight
         run: python output/ncrox-ci-work/build_combined.py --self-test
@@ -296,6 +296,7 @@ jobs:
           PY
           python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py --self-test
           python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py
+          python3 ncrox-pkg-core-android-v1/pkg_android_build.py --root "$GITHUB_WORKSPACE" --patch-runner
       - name: Build Satanachia Ncrox
         run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk
       - name: Verify app label and package

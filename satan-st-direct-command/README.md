@@ -1,6 +1,6 @@
 # satan-st direct-command integration (isolated)
 
-This subtree is the source of the direct-command integration in the local, isolated `ncrox-satan-st-work` copy. It does not modify the app source input, official workflow, `main`, public repo, or any APK. Nothing has been built/published or tested on Android.
+This subtree is the source of the direct-command integration in the local, isolated `ncrox-satan-st-work` copy. The prototype sources are saved in the public Ncrox-Android working branch. They do not modify the app source input, official workflow, `main`, or any APK. Components were cross-compiled in isolated CI; the integrated APK has not been built or tested on Android.
 
 ## Implemented locally
 
@@ -15,7 +15,7 @@ Run `python3 -m unittest discover -s ncrox-satan-st-work/satan-st-direct-command
 
 ## Still required before an APK can be considered usable
 
-1. Compile the merged Java/Dex and native helper in the actual Android SDK/NDK build. This workspace currently lacks `javac`, Android SDK platform/build-tools, and NDK compiler.
+1. Compile the merged Java/Dex and native helper in the actual Android SDK/NDK build. Isolated Java/API35 and native ARM64/API29 compilation passed in GitHub Actions run 46499089663. This does not compile the merged APK.
 2. Inspect resulting manifest and APK contents (including `MANAGE_EXTERNAL_STORAGE`, `extractNativeLibs`, executable helper packaging, DEX/API references); run APK signing/alignment/verification.
 3. Install on an Android 11+ ARM64 device and exercise grant, denial, cancel, Settings return, activity pause/resume, timeout, repeated invocation, already-granted permission, missing/restricted Settings activity, and actual creation/preservation under app's exact Bash HOME.
 4. Verify PTY shell command launch and ensure Python exported hooks and Git clone remain functional in the composed APK; confirm Bash truly remains `--login` and terminal appearance/buttons are unchanged.

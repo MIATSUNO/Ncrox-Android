@@ -1,0 +1,78 @@
+name: Ncrox satan-st source diagnostic
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ncrox-git-python-ci-20261128
+
+permissions:
+  contents: read
+
+concurrency:
+  group: satan-st-source-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile-only:
+    name: Compile helper and bridge only
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ANDROID_NDK_VERSION: 27.2.12479018
+      ANDROID_COMPILE_API: 35
+    steps:
+      - name: Checkout selected ref
+        uses: actions/checkout@v4
+
+      - name: Install JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install only required SDK platform and NDK
+        shell: bash
+        run: |
+          set -eu
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager --install \
+            "platforms;android-${ANDROID_COMPILE_API}" \
+            "ndk;${ANDROID_NDK_VERSION}"
+
+      - name: Run isolated source tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 satan-st-safe-helper/test_current_helper.py
+          python3 satan-st-android-bridge/test_current_source.py
+
+      - name: Cross-compile helper for Android ARM64 (no APK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          test -x "$CLANG"
+          OUT="$RUNNER_TEMP/satan-st-safe-helper-arm64"
+          "$CLANG" -std=c11 -Wall -Wextra -Werror -O2 -fPIE -pie \
+            satan-st-safe-helper/satan_st_safe.c -o "$OUT"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "$OUT" \
+            | tee "$RUNNER_TEMP/satan-st-elf-header.txt"
+          grep -Eq 'Machine:.*AArch64' "$RUNNER_TEMP/satan-st-elf-header.txt"
+
+      - name: Compile Java bridge against Android API (no APK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-${ANDROID_COMPILE_API}/android.jar"
+          test -f "$ANDROID_JAR"
+          mkdir -p "$RUNNER_TEMP/satan-st-java-classes"
+          javac --release 8 -classpath "$ANDROID_JAR" \
+            -d "$RUNNER_TEMP/satan-st-java-classes" \
+            satan-st-android-bridge/test-stubs/com/ncrox/satanachia/LinuxRuntime.java \
+            satan-st-android-bridge/SatanStPermissionBridge.java

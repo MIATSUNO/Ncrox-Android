@@ -45,7 +45,7 @@ public final class InitialCloneRuntimeHostTest {
         @Override public InputStream getInputStream() { return new ByteArrayInputStream("simulated clone output\n".getBytes(StandardCharsets.UTF_8)); }
         @Override public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
         @Override public int waitFor() { return code; }
-        @Override public boolean waitFor(long time, TimeUnit unit) { return !timeout; }
+        @Override public boolean waitFor(long time, TimeUnit unit) { return !timeout || forced; }
         @Override public int exitValue() { return code; }
         @Override public void destroy() { destroyed = true; }
         @Override public Process destroyForcibly() { forced = true; return this; }
@@ -90,7 +90,16 @@ public final class InitialCloneRuntimeHostTest {
         if (args.length != 1) throw new IllegalArgumentException("expected native helper path");
         File helper = new File(args[0]);
         String[] stage = new String[1];
-        File success = fixture();
+        File budget = fixture();
+ ok(InitialCloneRuntime.claimAttempt(budget), "attempt 1 allowed");
+ ok(InitialCloneRuntime.claimAttempt(budget), "attempt 2 allowed");
+ ok(InitialCloneRuntime.claimAttempt(budget), "attempt 3 allowed");
+ ok(!InitialCloneRuntime.claimAttempt(budget), "attempt 4 denied");
+ Files.write(new File(budget, InitialCloneRuntime.ATTEMPT_FILE).toPath(), "bad".getBytes(StandardCharsets.US_ASCII));
+ boolean badState = false; try { InitialCloneRuntime.claimAttempt(budget); } catch (java.io.IOException expected) { badState = true; }
+ ok(badState, "corrupt retry state fails closed");
+
+ File success = fixture();
         String result = InitialCloneRuntime.performClone(success,
                 new File(success, "git-native-runtime-v1/bin/git"), helper, environment(success), starter(0, false, false, stage), 5000);
         ok("SUCCESS".equals(result), "successful clone publishes");
@@ -118,7 +127,7 @@ public final class InitialCloneRuntimeHostTest {
             }
         };
         String timeout = InitialCloneRuntime.performClone(timed, new File(timed, "git-native-runtime-v1/bin/git"), helper, environment(timed), timeoutStarter, 1);
-        ok("TIMEOUT".equals(timeout) && timedProcess[0].destroyed && timedProcess[0].forced, "timeout terminates process and records timeout");
+        ok("TIMEOUT".equals(timeout) && timedProcess[0].destroyed && timedProcess[0].forced && !timedProcess[0].isAlive(), "timeout kills and verifies process stopped");
         ok(new File(stage[0]).isDirectory(), "timeout staging retained for diagnosis/retry safety");
 
         File race = fixture(); stage[0] = null;

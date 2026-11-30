@@ -1,0 +1,51 @@
+name: Ncrox archived integration audit
+on:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths: [.github/workflows/ncrox-archive-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and inventory preserved integration archives
+        shell: bash
+        run: |
+          python3 - <<PY
+          import base64, hashlib, io, json, pathlib, tarfile
+          specs = [
+              ("ncrox-native-composition-20261128", 6, "6fcfffd7de4dc5314505672aa841407fba2f675a07ef4e4b88bca5ade6de1099"),
+              ("ncrox-integration-review-20261128", 10, "fd736a6db3c1ad7ec453a4a4b38695ff29317c3e215a92f613e5e6a760ab931a"),
+          ]
+          report = {}
+          for folder, count, expected in specs:
+              files = sorted(pathlib.Path(folder).glob("part*.b64"))
+              if len(files) != count:
+                  raise SystemExit(f"{folder}: expected {count} parts, found {len(files)}")
+              raw = base64.b64decode(b"".join(p.read_bytes().strip() for p in files), validate=True)
+              actual = hashlib.sha256(raw).hexdigest()
+              if actual != expected:
+                  raise SystemExit(f"{folder}: digest mismatch: {actual}")
+              with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+                  members = tf.getmembers()
+                  if len(members) > 10000:
+                      raise SystemExit("Too many archive members")
+                  names = [m.name for m in members]
+                  if len(names) != len(set(names)):
+                      raise SystemExit("Duplicate archive members")
+                  selected = [n for n in names if any(s in n.lower() for s in ("clone", "native_hooks", "build_combined", "pkg", "store", "test"))]
+              report[folder] = {"sha256": actual, "entries": len(names), "integration_paths": selected}
+          print(json.dumps(report, indent=2))
+          pathlib.Path("archive-audit.json").write_text(json.dumps(report, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-archive-audit
+          path: archive-audit.json
+          if-no-files-found: error

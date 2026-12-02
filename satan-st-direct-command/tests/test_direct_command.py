@@ -226,7 +226,8 @@ class DirectCommandTests(unittest.TestCase):
         for token in ("getsockopt(fd, SOL_SOCKET, SO_PEERCRED", "peer.pid <= 0",
                       "peer.uid != getuid()", "peer.uid != geteuid()"):
             self.assertIn(token, c)
-        self.assertNotIn("/proc/", c)
+        self.assertNotIn("/proc/", c[auth:request])
+        self.assertIn('stat("/proc/self/exe", &self)', c)
 
     def test_split_extra_bytes_after_grant_are_rejected(self):
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -259,9 +260,9 @@ class DirectCommandTests(unittest.TestCase):
         native_dir = self.root / "native"
         native_dir.mkdir(mode=0o700)
         native = native_dir / "libsatan-st.so"
-        native.write_bytes(b"ELF-test-placeholder")
-        native.chmod(0o700)
-        install = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)],
+        os.link(self.binary, native)
+        native.chmod(0o755)
+        install = subprocess.run([str(native), "--install-alias", str(self.home), str(native)],
                                  capture_output=True, timeout=2)
         self.assertEqual(0, install.returncode, install.stderr)
         alias = self.home / "bin" / "satan-st"
@@ -271,11 +272,24 @@ class DirectCommandTests(unittest.TestCase):
         self.assertEqual(0, again.returncode, again.stderr)
         self.assertEqual(str(native), os.readlink(alias))
 
+    def test_alias_rejects_other_or_writable_executable(self):
+        import shutil
+        native_dir = self.root / "native"; native_dir.mkdir(mode=0o700)
+        native = native_dir / "libsatan-st.so"
+        shutil.copy2(self.binary, native)
+        result = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)], capture_output=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse((self.home / "bin").exists())
+        native.chmod(0o777)
+        result = subprocess.run([str(native), "--install-alias", str(self.home), str(native)], capture_output=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse((self.home / "bin").exists())
+
     def test_alias_installer_preserves_existing_entries_and_rejects_symlink_directories(self):
         native_dir = self.root / "native"
         native_dir.mkdir(mode=0o700)
         native = native_dir / "libsatan-st.so"
-        native.write_bytes(b"ELF-test-placeholder"); native.chmod(0o700)
+        os.link(self.binary, native); native.chmod(0o700)
         bindir = self.home / "bin"; bindir.mkdir(mode=0o700)
         existing = bindir / "satan-st"; existing.write_text("keep user file")
         result = subprocess.run([str(self.binary), "--install-alias", str(self.home), str(native)],

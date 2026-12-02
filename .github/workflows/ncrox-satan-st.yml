@@ -271,13 +271,13 @@ jobs:
           p.write_text(s)
           p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
           if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')
-          m=s.replace(old,'package="org.ncrox.parallel124"')
+          m=s.replace(old,'package="org.ncrox.parallel125"')
           if 'android:versionName=' in m: raise SystemExit('unexpected pre-existing versionName')
           m=m.replace('platformBuildVersionName="15">','platformBuildVersionName="15" android:versionName="1.2.2">')
           p.write_text(m)
           p=Path('output/ncrox-ci-work/build_combined.py'); s=p.read_text()
           if s.count('org.ncrox.parallel121')!=1: raise SystemExit('builder package pin mismatch')
-          p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel124'))
+          p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel125'))
           print('PASS: exact paths, equality-safe prefix, symlink-safe cleanup, package 123')
           PY
       - name: Execute Java Python setup regressions
@@ -312,7 +312,7 @@ jobs:
           apk="output/ncrox-ci-work/out/Satanachia-Ncrox.apk"
           badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
           printf '%s\n' "$badging" | grep -F "application-label:'Satanachia Ncrox'"
-          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel124'"
+          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel125'"
           printf '%s\n' "$badging" | grep -F "versionName='1.2.2'"
           permissions="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk")"
           printf '%s\n' "$permissions" | grep -F 'android.permission.MANAGE_EXTERNAL_STORAGE'

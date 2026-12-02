@@ -211,17 +211,23 @@ static int inspect_regular_executable(const char *path) {
     char parent[PATH_MAX];
     memcpy(parent, path, parent_len);
     parent[parent_len] = '\0';
+    if (strcmp(slash + 1, "libsatan-st.so") != 0) { errno = EINVAL; return -1; }
     int dirfd = open_home_dir(parent);
     if (dirfd < 0) return -1;
-    struct stat st;
-    int result = fstatat(dirfd, slash + 1, &st, AT_SYMLINK_NOFOLLOW);
+    int fd = openat(dirfd, slash + 1, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     int saved = errno;
     close(dirfd);
+    if (fd < 0) { errno = saved; return -1; }
+    struct stat target, self;
+    int result = fstat(fd, &target);
+    if (result == 0) result = stat("/proc/self/exe", &self);
+    saved = errno;
+    close(fd);
     if (result < 0) { errno = saved; return -1; }
-    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0111) == 0) {
-        errno = EPERM;
-        return -1;
-    }
+    /* Trust only the running executable, even when Android owns the file. */
+    if (!S_ISREG(target.st_mode) || (target.st_mode & 0111) == 0 ||
+        (target.st_mode & 0022) != 0 || target.st_dev != self.st_dev ||
+        target.st_ino != self.st_ino) { errno = EPERM; return -1; }
     return 0;
 }
 

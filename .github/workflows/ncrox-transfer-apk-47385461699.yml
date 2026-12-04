@@ -1,6 +1,11 @@
 name: Transfer APK run 47385461699
 
 on:
+  push:
+    branches:
+      - ncrox-git-python-ci-20261128
+    paths:
+      - .github/workflows/ncrox-transfer-apk-47385461699.yml
   workflow_dispatch:
 
 permissions:

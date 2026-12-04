@@ -1,0 +1,73 @@
+name: Transfer APK run 47385461699
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  split-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read source artifact metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name=$(curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/MIATSUNO/Ncrox-Android/actions/artifacts/15869400521 | jq -er .name)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Download prior run artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          run-id: 47385461699
+          github-token: ${{ github.token }}
+          repository: MIATSUNO/Ncrox-Android
+          path: source-artifact
+      - name: Split and verify APK
+        run: |
+          set -euo pipefail
+          count=$(find source-artifact -type f -iname "*.apk" | wc -l)
+          test "$count" -eq 1
+          apk=$(find source-artifact -type f -iname "*.apk" -print -quit)
+          size=$(stat -c%s "$apk")
+          test "$size" -le 83886080
+          mkdir -p apk-parts
+          split -n 4 -d --additional-suffix=.bin "$apk" apk-parts/part-
+          cat apk-parts/part-*.bin > apk-parts/rebuilt.apk
+          cmp "$apk" apk-parts/rebuilt.apk
+          sha256sum "$apk" | tee apk-parts/source.sha256
+          for f in apk-parts/part-*.bin; do test "$(stat -c%s "$f")" -le 20971520; sha256sum "$f"; done
+          echo "Verified APK: $apk; size: $size bytes" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload part 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-apk-47385461699-part-1
+          path: apk-parts/part-00.bin
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload part 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-apk-47385461699-part-2
+          path: apk-parts/part-01.bin
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload part 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-apk-47385461699-part-3
+          path: apk-parts/part-02.bin
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload part 4
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-apk-47385461699-part-4
+          path: apk-parts/part-03.bin
+          if-no-files-found: error
+          retention-days: 1

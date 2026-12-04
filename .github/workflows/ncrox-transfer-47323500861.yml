@@ -1,0 +1,58 @@
+name: Transfer verified Ncrox artifact
+on:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths: [.github/workflows/ncrox-transfer-47323500861.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download exact CI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Satanachia-Ncrox
+          path: artifact
+          run-id: 47323500861
+          github-token: ${{ github.token }}
+      - name: Verify APK and publish to Gofile
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk='artifact/Satanachia-Ncrox.apk'
+          test -f "$apk"
+          test "$(find artifact -type f | wc -l)" -eq 1
+          unzip -tq "$apk" >/dev/null
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -x "$aapt" && test -x "$apksigner"
+          badging="$("$aapt" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel125'"
+          printf '%s\n' "$badging" | grep -F "application-label:'Satanachia Ncrox'"
+          "$apksigner" verify "$apk"
+          sha256sum "$apk"
+          curl --fail --silent --show-error --retry 2 --max-time 600 -F "file=@$apk" https://upload.gofile.io/uploadfile -o "$RUNNER_TEMP/gofile-response.json"
+          python3 - <<'PY'
+          import json, os, hashlib, pathlib, urllib.parse
+          p=pathlib.Path('artifact/Satanachia-Ncrox.apk')
+          response=pathlib.Path(os.environ['RUNNER_TEMP'])/'gofile-response.json'
+          try:
+              obj=json.loads(response.read_text())
+              if obj.get('status') != 'ok': raise SystemExit('Upload failed: status not ok')
+              data=obj['data']
+              link=data['downloadPage']
+              parsed=urllib.parse.urlparse(link)
+              if parsed.scheme != 'https' or parsed.netloc != 'gofile.io' or not parsed.path.startswith('/d/') or parsed.query or parsed.fragment: raise SystemExit('Unexpected download URL')
+              if data.get('fileName',p.name) != p.name: raise SystemExit('Remote filename mismatch')
+              if int(data.get('size',p.stat().st_size)) != p.stat().st_size: raise SystemExit('Remote size mismatch')
+              md5=hashlib.md5(p.read_bytes()).hexdigest()
+              if data.get('md5') and data['md5'].lower() != md5: raise SystemExit('Remote checksum mismatch')
+              print('VERIFIED_APK_SIZE',p.stat().st_size)
+              print('GOFILE_URL',link)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write('Verified APK download: '+link+'\n')
+          finally:
+              response.unlink(missing_ok=True)
+          PY

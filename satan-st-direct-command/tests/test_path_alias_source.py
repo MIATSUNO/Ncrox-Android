@@ -59,15 +59,16 @@ class PathAliasRegression(unittest.TestCase):
         helper = JAVA[start:end]
         self.assertIn("entry.getCanonicalFile().equals(entry.getAbsoluteFile())", helper)
         self.assertIn("part.equals(legacyLocalBinPath)", helper)
-        self.assertIn("homeIsUserZero && canonicalLocalBin", helper)
-        self.assertIn("new File(legacyLocalBinPath).getCanonicalFile().equals(localBin)", helper)
+        self.assertIn("part.equals(userZeroLocalBinPath)", helper)
+        self.assertIn("!canonicalLocalBin || !entry.getCanonicalFile().equals(localBin)", helper)
         self.assertIn("part.length() == 0 || part.indexOf('\\0') >= 0", helper)
         self.assertNotIn("Validate PATH syntax only", helper)
 
         start = JAVA.index("public static LinuxRuntime.Launch configureLaunch")
         end = JAVA.index("    private static boolean isSafeDirectory", start)
         configure = JAVA[start:end]
-        self.assertIn("legacyHomeValue && !canonicalUserZeroHome", configure)
+        self.assertIn("canonicalAppFilesDir(activity.getFilesDir(), packageName)", configure)
+        self.assertIn("!knownHomeSpelling", configure)
         self.assertIn("!isSafePath(pathValue, home, packageName)", configure)
         self.assertLess(configure.index("suppliedHome.getCanonicalFile().equals(home)"),
                         configure.index("!isSafePath(pathValue, home, packageName)"))

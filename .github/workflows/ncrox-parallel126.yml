@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'push' && github.event.head_commit.message == 'Build initial parallel 126'
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Repair parallel126 startup paths'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -23,6 +23,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+      - name: Apply startup path correction
+        run: patch -p1 < .ci/ncrox-parallel126-paths.patch
       - name: Isolate parallel installation
         shell: bash
         run: |
@@ -166,48 +168,13 @@ jobs:
       - name: Verify clone payload and APK integrity
         shell: bash
         run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step06.sh
-      - name: Protect signing key for future updates
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir "$RUNNER_TEMP/key-material"
-          cp "$NCROX_CI_KEYSTORE" "$RUNNER_TEMP/key-material/signing.p12"
-          printf '%s' "$NCROX_CI_KEYSTORE_PASSWORD" > "$RUNNER_TEMP/key-material/password"
-          tar -C "$RUNNER_TEMP/key-material" -cf "$RUNNER_TEMP/key-material.tar" signing.p12 password
-          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$RUNNER_TEMP/key-material.tar" -out "$RUNNER_TEMP/ncrox126-signing.cms" .ci/ncrox126-recovery-cert.pem
-          rm -rf "$RUNNER_TEMP/key-material" "$RUNNER_TEMP/key-material.tar"
-      - name: Upload encrypted signing backup
-        uses: actions/upload-artifact@v4
-        with:
-          name: ncrox126-encrypted-signing-backup
-          path: ${{ runner.temp }}/ncrox126-signing.cms
-          if-no-files-found: error
-          retention-days: 7
-      - name: Verify signature and upload APK to Gofile
+      - name: Verify candidate signature before private artifact upload
         shell: bash
         run: |
           set -euo pipefail
           apk=output/ncrox-ci-work/out/Satanachia-Ncrox.apk
           unzip -tq "$apk" >/dev/null
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
-          curl --fail --silent --show-error --max-time 600 -F "file=@$apk" https://upload.gofile.io/uploadfile -o "$RUNNER_TEMP/gofile.json"
-          python3 - <<'PYUPLOAD'
-          import json,hashlib
-          from pathlib import Path
-          from urllib.parse import urlparse
-          p=Path('output/ncrox-ci-work/out/Satanachia-Ncrox.apk')
-          d=json.loads((Path(__import__('os').environ['RUNNER_TEMP'])/'gofile.json').read_text())
-          if d.get('status')!='ok': raise SystemExit('Gofile upload failed')
-          x=d['data']; url=x['downloadPage']; u=urlparse(url)
-          if u.scheme!='https' or u.netloc!='gofile.io' or not u.path.startswith('/d/'): raise SystemExit('Unexpected URL')
-          if x.get('name') != p.name or int(x.get('size',-1)) != p.stat().st_size: raise SystemExit('Upload mismatch')
-          h=hashlib.md5()
-          with p.open('rb') as f:
-              for b in iter(lambda:f.read(1048576),b''):h.update(b)
-          if x.get('md5','').lower()!=h.hexdigest():raise SystemExit('MD5 mismatch')
-          print('VERIFIED_GOFILE_URL',url)
-          PYUPLOAD
       - name: Upload Satanachia Ncrox
         uses: actions/upload-artifact@v4
         with:

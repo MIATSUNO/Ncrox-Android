@@ -1,0 +1,79 @@
+--- a/satan-st-direct-command/android/SatanStPermissionBridge.java
++++ b/satan-st-direct-command/android/SatanStPermissionBridge.java
+@@ -226,9 +226,11 @@
+             return original;
+         try {
+             // Keep the canonical app HOME check, but never create or modify files under it.
+-            File filesDir = activity.getFilesDir().getAbsoluteFile();
++            String packageName = activity.getPackageName();
++            File filesDir = canonicalAppFilesDir(activity.getFilesDir(), packageName);
++            if (filesDir == null) return original;
+             File home = new File(filesDir, "home").getAbsoluteFile();
+-            if (!isSafeDirectory(filesDir) || !isSafeDirectory(home)) return original;
++            if (!isSafeDirectory(home)) return original;
+             LinkedHashMap<String, String> env = new LinkedHashMap<>();
+             String homeValue = null;
+             String pathValue = null;
+@@ -247,16 +249,13 @@
+             // Validate spelling before canonical resolution; never follow an arbitrary HOME link.
+             if (homeValue == null || pathValue == null) return original;
+             File suppliedHome = new File(homeValue);
+-            String packageName = activity.getPackageName();
+             String legacyHomePath = new File(new File("/data/data", packageName),
+                     "files/home").getPath();
+             String userZeroHomePath = new File(new File("/data/user/0", packageName),
+                     "files/home").getPath();
+-            boolean canonicalHomeValue = homeValue.equals(home.getPath());
+-            boolean legacyHomeValue = homeValue.equals(legacyHomePath);
+-            boolean canonicalUserZeroHome = home.getPath().equals(userZeroHomePath);
+-            if (!suppliedHome.isAbsolute() || (!canonicalHomeValue && !legacyHomeValue)
+-                    || (legacyHomeValue && !canonicalUserZeroHome)
++            boolean knownHomeSpelling = homeValue.equals(home.getPath())
++                    || homeValue.equals(legacyHomePath) || homeValue.equals(userZeroHomePath);
++            if (!suppliedHome.isAbsolute() || !knownHomeSpelling
+                     || !suppliedHome.getCanonicalFile().equals(home)
+                     || !isSafePath(pathValue, home, packageName)) return original;
+ 
+@@ -415,6 +414,20 @@
+                 try { Files.deleteIfExists(file.toPath()); } catch (IOException ignored) { }
+             throw e;
+         }
++    }
++
++    /** Resolve only Android's exact user-0/legacy aliases for this package's files dir. */
++    private static File canonicalAppFilesDir(File supplied, String packageName) throws IOException {
++        if (supplied == null || packageName == null) return null;
++        File absolute = supplied.getAbsoluteFile();
++        String userZero = new File(new File("/data/user/0", packageName), "files").getPath();
++        String legacy = new File(new File("/data/data", packageName), "files").getPath();
++        if (!absolute.getPath().equals(userZero) && !absolute.getPath().equals(legacy)) return null;
++        if (!absolute.isDirectory()) return null;
++        File canonical = absolute.getCanonicalFile();
++        if ((!canonical.getPath().equals(userZero) && !canonical.getPath().equals(legacy))
++                || Files.isSymbolicLink(canonical.toPath()) || !canonical.isDirectory()) return null;
++        return canonical;
+     }
+ 
+     private static boolean isSafeDirectory(File directory) throws IOException {
+@@ -438,15 +451,17 @@
+         String legacyLocalBinPath = new File(
+                 new File(new File("/data/data", packageName), "files/home"),
+                 ".local/bin").getPath();
+-        boolean exactLegacyLocalBin = homeIsUserZero && canonicalLocalBin
+-                && new File(legacyLocalBinPath).getCanonicalFile().equals(localBin);
++        String userZeroLocalBinPath = new File(
++                new File(new File("/data/user/0", packageName), "files/home"),
++                ".local/bin").getPath();
+ 
+         for (String part : path.split(":", -1)) {
+             if (part.length() == 0 || part.indexOf('\0') >= 0) return false;
+             File entry = new File(part);
+             if (!entry.isAbsolute()) return false;
+-            if (part.equals(legacyLocalBinPath)) {
+-                if (!exactLegacyLocalBin) return false;
++            if (part.equals(legacyLocalBinPath) || part.equals(userZeroLocalBinPath)) {
++                // Exact Android spelling only; both paths must resolve to HOME/.local/bin.
++                if (!canonicalLocalBin || !entry.getCanonicalFile().equals(localBin)) return false;
+             } else if (!entry.getCanonicalFile().equals(entry.getAbsoluteFile())) {
+                 return false;
+             }

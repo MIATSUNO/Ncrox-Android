@@ -1,0 +1,221 @@
+name: Satanachia Ncrox — parallel 126
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths: [.github/workflows/ncrox-parallel126.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncrox-satan-st-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Build initial parallel 126'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout the branch selected for this dispatch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - name: Isolate parallel installation
+        shell: bash
+        run: |
+          python3 - <<'PYVAR'
+          from pathlib import Path
+          changes = [
+            ('.ci/ncrox-shell-build-steps/step04.sh', 'org.ncrox.parallel125', 'org.ncrox.parallel126', 2),
+            ('satan-st-direct-command/tests/test_path_alias_source.py', 'org.ncrox.parallel125', 'org.ncrox.parallel126', 1),
+            ('satan-st-direct-command/android/SatanStPermissionBridge.java', 'ncrox.satanachia.satan-st.permission.v1', 'ncrox.parallel126.satan-st.permission.v1', 1),
+            ('satan-st-direct-command/native/satan_st_safe.c', 'ncrox.satanachia.satan-st.permission.v1', 'ncrox.parallel126.satan-st.permission.v1', 1),
+            ('satan-st-direct-command/tests/test_direct_command.py', 'ncrox.satanachia.satan-st.permission.v1', 'ncrox.parallel126.satan-st.permission.v1', 1),
+          ]
+          for path, old, new, count in changes:
+              p=Path(path); text=p.read_text()
+              if text.count(old) != count or new in text:
+                  raise SystemExit('Variant anchor mismatch: '+path)
+              p.write_text(text.replace(old,new))
+          PYVAR
+      - name: Rebuild the pinned JSON manifest from compressed fragments
+        shell: bash
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step01.sh
+      - name: Check out pinned main shard source
+        uses: actions/checkout@v4
+        with:
+          ref: 9ee4241395e22be29969473af824b1a08028b5fb
+          path: _main-checkout
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Stage and verify all uploaded bundle shards
+        shell: bash
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step02.sh
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Install pinned Android SDK components
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.2.12479018"
+      - name: Restore and verify split source bundles
+        run: >-
+          python output/ncrox-ci-work/restore_inputs.py
+          --manifest .ci-inputs/required-inputs.json
+          --bundles .ci-inputs/bundles
+          --root "$GITHUB_WORKSPACE"
+      - name: Restore verified runner composition (Store excluded)
+        run: python3 output/ncrox-ci-work/restore_composition.py/restore_composition.py --parts ncrox-integration-review-20261128 --root "$GITHUB_WORKSPACE"
+      - name: Set app name
+        shell: bash
+        run: |
+          python - <<'PYNAME'
+          from pathlib import Path
+          p = Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml')
+          text = p.read_text(encoding='utf-8')
+          old = 'android:label="Satanachia ncrox"'
+          new = 'android:label="Satanachia Ncrox"'
+          if text.count(old) != 1 or new in text:
+              raise SystemExit('Unexpected application label; refusing to modify')
+          p.write_text(text.replace(old, new), encoding='utf-8')
+          PYNAME
+      - name: Integrate pinned pkg core (read-only; no Store)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ncrox-pkg-core-android-v1/pkg_android_build.py --root "$GITHUB_WORKSPACE"
+          python3 -m unittest discover -s ncrox-pkg-core-android-v1 -p 'test_*.py' -v
+      - name: Static runner preflight
+        run: python output/ncrox-ci-work/build_combined.py --self-test
+      - name: Create temporary test-signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/ncrox-ci-test.p12"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          printf 'NCROX_CI_KEYSTORE=%s\nNCROX_CI_KEYSTORE_PASSWORD=%s\n' "$key" "$password" >> "$GITHUB_ENV"
+          keytool -genkeypair -noprompt -storetype PKCS12 \
+            -keystore "$key" -storepass "$password" -keypass "$password" \
+            -alias ncrox-ci-test -dname 'CN=Ncrox CI Test Only' \
+            -keyalg RSA -keysize 2048 -validity 10000
+      - name: Fix Android API-compatible symlink removal
+        shell: bash
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step03.sh
+      - name: Verify Python payload and patch launcher
+        shell: bash
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step04.sh
+      - name: Execute Java Python setup regressions
+        run: bash ncrox-python-fix-test.sh "$GITHUB_WORKSPACE"
+      - name: Integrate initial clone
+        shell: bash
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step05.sh
+      - name: Inject satan-st after clone/pkg composition
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .ci/satan-st-integrate.py --apply output/ncrox-ci-work/build_combined.py
+          python3 .ci/satan-st-integrate.py --verify output/ncrox-ci-work/build_combined.py
+      - name: Test satan-st consent, symlink, alias, and HOME regressions
+        run: python3 -m unittest discover -s satan-st-direct-command/tests -p 'test_*.py' -v
+      - name: Build Satanachia Ncrox
+        shell: bash
+        run: |
+          set -o pipefail
+          python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk 2>&1 | tee "$RUNNER_TEMP/ncrox-build.log"
+      - name: Report compiler errors
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PYLOG'
+          import os,re
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'ncrox-build.log'
+          if p.is_file():
+              for line in p.read_text(errors='replace').splitlines():
+                  if re.search(r'(?:error:|^error\b|Exception:)',line,re.I):
+                      line=re.sub(r'https?://\S+','[REDACTED]',line)
+                      line=re.sub(r'[\w.+-]+@[\w.-]+','[REDACTED]',line)
+                      print('::error::'+line.replace('%','%25').replace('\r','%0D')[:500])
+          PYLOG
+      - name: Verify app label and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="output/ncrox-ci-work/out/Satanachia-Ncrox.apk"
+          badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -F "application-label:'Satanachia Ncrox'"
+          printf '%s\n' "$badging" | grep -F "package: name='org.ncrox.parallel126'"
+          printf '%s\n' "$badging" | grep -F "versionName='1.2.2'"
+          permissions="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk")"
+          printf '%s\n' "$permissions" | grep -F 'android.permission.MANAGE_EXTERNAL_STORAGE'
+      - name: Verify clone payload and APK integrity
+        shell: bash
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step06.sh
+      - name: Protect signing key for future updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/key-material"
+          cp "$NCROX_CI_KEYSTORE" "$RUNNER_TEMP/key-material/signing.p12"
+          printf '%s' "$NCROX_CI_KEYSTORE_PASSWORD" > "$RUNNER_TEMP/key-material/password"
+          tar -C "$RUNNER_TEMP/key-material" -cf "$RUNNER_TEMP/key-material.tar" signing.p12 password
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$RUNNER_TEMP/key-material.tar" -out "$RUNNER_TEMP/ncrox126-signing.cms" .ci/ncrox126-recovery-cert.pem
+          rm -rf "$RUNNER_TEMP/key-material" "$RUNNER_TEMP/key-material.tar"
+      - name: Upload encrypted signing backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox126-encrypted-signing-backup
+          path: ${{ runner.temp }}/ncrox126-signing.cms
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify signature and upload APK to Gofile
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=output/ncrox-ci-work/out/Satanachia-Ncrox.apk
+          unzip -tq "$apk" >/dev/null
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+          curl --fail --silent --show-error --max-time 600 -F "file=@$apk" https://upload.gofile.io/uploadfile -o "$RUNNER_TEMP/gofile.json"
+          python3 - <<'PYUPLOAD'
+          import json,hashlib
+          from pathlib import Path
+          from urllib.parse import urlparse
+          p=Path('output/ncrox-ci-work/out/Satanachia-Ncrox.apk')
+          d=json.loads((Path(__import__('os').environ['RUNNER_TEMP'])/'gofile.json').read_text())
+          if d.get('status')!='ok': raise SystemExit('Gofile upload failed')
+          x=d['data']; url=x['downloadPage']; u=urlparse(url)
+          if u.scheme!='https' or u.netloc!='gofile.io' or not u.path.startswith('/d/'): raise SystemExit('Unexpected URL')
+          if x.get('name') != p.name or int(x.get('size',-1)) != p.stat().st_size: raise SystemExit('Upload mismatch')
+          h=hashlib.md5()
+          with p.open('rb') as f:
+              for b in iter(lambda:f.read(1048576),b''):h.update(b)
+          if x.get('md5','').lower()!=h.hexdigest():raise SystemExit('MD5 mismatch')
+          print('VERIFIED_GOFILE_URL',url)
+          PYUPLOAD
+      - name: Upload Satanachia Ncrox
+        uses: actions/upload-artifact@v4
+        with:
+          name: Satanachia-Ncrox
+          path: output/ncrox-ci-work/out/Satanachia-Ncrox.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove ephemeral test key
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/ncrox-ci-test.p12" "$RUNNER_TEMP/key-material" "$RUNNER_TEMP/key-material.tar"

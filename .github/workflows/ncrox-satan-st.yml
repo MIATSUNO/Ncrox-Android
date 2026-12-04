@@ -2,6 +2,9 @@ name: Satanachia Ncrox — satan-st CI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ncrox-git-python-ci-20261128]
+    paths: [.github/workflows/ncrox-satan-st.yml, .ci/satan-st-integrate.py, satan-st-direct-command/**]
 
 permissions:
   contents: read
@@ -21,42 +24,7 @@ jobs:
           ref: ${{ github.ref }}
       - name: Rebuild the pinned JSON manifest from compressed fragments
         shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import base64, gzip, hashlib, json
-          from pathlib import Path
-          folder = Path('.ci-inputs/manifest-parts')
-          parts = sorted(folder.glob('part*.b64'))
-          expected = [f'part{i:03}.b64' for i in range(1, 27)]
-          if [p.name for p in parts] != expected:
-              raise SystemExit('manifest fragment set incomplete or unexpected')
-          encoded = ''.join(p.read_text(encoding='ascii').strip() for p in parts)
-          raw = gzip.decompress(base64.b64decode(encoded, validate=True))
-          if hashlib.sha256(raw).hexdigest() != '5aec11dbff3cae94fadf2102f5d392ecfec765d7e1b71979f682e8793b24096e':
-              raise SystemExit('reconstructed manifest SHA-256 mismatch')
-          manifest = json.loads(raw)
-          if manifest.get('schema') != 'ncrox-git-python-ci-inputs-v1':
-              raise SystemExit('unsupported manifest schema')
-          destination = Path('.ci-inputs/required-inputs.json')
-          if destination.exists():
-              raise SystemExit('refusing to overwrite an existing manifest')
-          destination.parent.mkdir(parents=True, exist_ok=True)
-          destination.write_bytes(raw)
-          runner_parts = sorted(Path('.ci-inputs/runner-parts').glob('part*.b64'))
-          if [p.name for p in runner_parts] != ['part001.b64', 'part002.b64']:
-              raise SystemExit('runner fragment set incomplete or unexpected')
-          runner_raw = gzip.decompress(base64.b64decode(''.join(p.read_text(encoding='ascii').strip() for p in runner_parts), validate=True))
-          runner_spec = manifest['groups']['runner_script']['files']
-          if len(runner_spec) != 1 or len(runner_raw) != runner_spec[0]['bytes'] or hashlib.sha256(runner_raw).hexdigest() != runner_spec[0]['sha256']:
-              raise SystemExit('reconstructed runner size/hash mismatch')
-          runner_path = Path(runner_spec[0]['path'])
-          if runner_path.exists():
-              raise SystemExit('refusing to overwrite an existing runner')
-          runner_path.parent.mkdir(parents=True, exist_ok=True)
-          runner_path.write_bytes(runner_raw)
-          print('Reconstructed and SHA-256 verified manifest and build runner')
-          PY
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step01.sh
       - name: Check out pinned main shard source
         uses: actions/checkout@v4
         with:
@@ -66,71 +34,7 @@ jobs:
           persist-credentials: false
       - name: Stage and verify all uploaded bundle shards
         shell: bash
-        run: |
-          set -euo pipefail
-          expected_main='9ee4241395e22be29969473af824b1a08028b5fb'
-          checkout="$GITHUB_WORKSPACE/_main-checkout"
-          [[ -d "$checkout/.git" ]]
-          actual="$(git -C "$checkout" rev-parse HEAD)"
-          [[ "$actual" == "$expected_main" ]] || { echo "Unexpected main checkout: $actual" >&2; exit 1; }
-          temp_checkout="$RUNNER_TEMP/ncrox-main-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          [[ ! -e "$temp_checkout" ]] || { echo 'Refusing to overwrite runner-temp checkout' >&2; exit 1; }
-          mv -- "$checkout" "$temp_checkout"
-          [[ "$(git -C "$temp_checkout" rev-parse HEAD)" == "$expected_main" ]]
-          export NCROX_MAIN_TEMP="$temp_checkout"
-          python3 - <<'PY'
-          import hashlib
-          import os
-          import shutil
-          from pathlib import Path
-
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          main = Path(os.environ['NCROX_MAIN_TEMP'])
-          expected_blob_sha = {
-              'apktool_source_project.tar.gz.part001': '6c81e3e1487d95c51ce7ff183cc4a9f115109b7d',
-              'apktool_source_project.tar.gz.part002': '9f75e2d073ade18eb8c0a0b8b6b0886336f387e8',
-              'apktool_source_project.tar.gz.part003': '7e0bc6afb4952f4e54101d801622901e27ed25dc',
-              'build_tool_inputs.tar.gz.part001': '6d2155a8b59502ae307f7197992b5c755f44b4ee',
-              'build_tool_inputs.tar.gz.part002': '89ae708e3dc1a667319c4f3c3c41c4cfeb965479',
-              'git_sources.tar.gz.part001': '7a569b47fb320b6da0192aa05095378e375ad718',
-              'python_sources.tar.gz.part001': '45e4b243d9dc7efcdea0c8f12f48d022eade189c',
-          }
-          expected_main = 'apktool_source_project.tar.gz.part002'
-          expected_branch = set(expected_blob_sha) - {expected_main}
-          expected_all = set(expected_blob_sha)
-          found_branch = {p.name for p in root.glob('*.tar.gz.part*')}
-          if found_branch != expected_branch:
-              raise SystemExit(f'branch shard set mismatch: expected {sorted(expected_branch)}, found {sorted(found_branch)}')
-          main_file = main / expected_main
-          if not main_file.is_file() or main_file.is_symlink() or main_file.stat().st_size == 0:
-              raise SystemExit('pinned main shard is missing, unsafe, or empty')
-          sources = {name: root / name for name in expected_branch}
-          sources[expected_main] = main_file
-          for name, source in sources.items():
-              if not source.is_file() or source.is_symlink() or source.stat().st_size == 0:
-                  raise SystemExit(f'shard is missing, unsafe, or empty: {name}')
-          bundle = root / '.ci-inputs' / 'bundles'
-          if not bundle.is_dir():
-              raise SystemExit('bundle directory missing')
-          if any(bundle.glob('*.tar.gz.part*')):
-              raise SystemExit('refusing to overwrite pre-existing bundle shards')
-          def git_blob_sha(path):
-              data = path.read_bytes()
-              return hashlib.sha1(b'blob ' + str(len(data)).encode() + bytes([0]) + data).hexdigest()
-          for name, source in sources.items():
-              if git_blob_sha(source) != expected_blob_sha[name]:
-                  raise SystemExit(f'shard source SHA-1 mismatch: {name}')
-              destination = bundle / name
-              shutil.copyfile(source, destination)
-              source_sha256 = hashlib.sha256(source.read_bytes()).digest()
-              destination_sha256 = hashlib.sha256(destination.read_bytes()).digest()
-              if source.stat().st_size != destination.stat().st_size or source_sha256 != destination_sha256:
-                  raise SystemExit(f'shard copy verification failed: {name}')
-          found_all = {p.name for p in bundle.glob('*.tar.gz.part*')}
-          if found_all != expected_all:
-              raise SystemExit(f'staged shard set mismatch: expected {sorted(expected_all)}, found {sorted(found_all)}')
-          print(f'Staged and SHA-256 verified {len(found_all)} expected shards from branch and pinned main')
-          PY
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step02.sh
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -192,114 +96,23 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 2
       - name: Fix Android API-compatible symlink removal
         shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('output/ncrox-python-integration/overlay/PythonCliNativePlan.java')
-          s = p.read_text()
-          old = 'Os.unlink(link.getAbsolutePath());'
-          new = 'java.nio.file.Files.delete(link.toPath());'
-          if s.count(old) != 1:
-              raise SystemExit('Unexpected source, refusing patch')
-          p.write_text(s.replace(old, new))
-          # APK ZIP Unix mode is not used by Android's package installer. Require
-          # extraction in the source manifest and validate execution on-device later.
-          q = Path('output/ncrox-ci-work/build_combined.py')
-          t = q.read_text()
-          before = "        need((info.external_attr>>16)&0o111,'APK Bash ZIP entry is not executable')"
-          after = "        need('android:extractNativeLibs=\"true\"' in (BASE/'AndroidManifest.xml').read_text(), 'Native library extraction is required; device execution still needs testing')"
-          if t.count(before) != 1:
-              raise SystemExit('Unexpected APK verifier, refusing patch')
-          t = t.replace(before, after).replace('pinned SHA-256, executable APK entry.', 'pinned SHA-256; device execution not verified.')
-          q.write_text(t)
-          PY
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step03.sh
       - name: Verify Python payload and patch launcher
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path, PurePosixPath
-          import hashlib,re
-          root=Path('output/ncrox-python-integration/overlay/assets/ncrox-python/runtime'); mf=root.parent/'runtime-manifest.sha256'
-          if not root.is_dir() or not mf.is_file(): raise SystemExit('runtime payload missing')
-          rows=[]
-          for line in mf.read_text().splitlines():
-              if not line.strip() or line.lstrip().startswith('#'): continue
-              f=line.split(None,1)
-              if len(f)!=2 or not re.fullmatch(r'[0-9a-f]{64}',f[0]): raise SystemExit('bad manifest row')
-              q=PurePosixPath(f[1])
-              if q.is_absolute() or '..' in q.parts or '\\' in f[1]: raise SystemExit('unsafe runtime path')
-              rows.append((f[0],f[1]))
-          paths=[p for _,p in rows]; canonical='lib/python3.14/os.py'; pip='lib/python3.14/site-packages/pip/__main__.py'
-          if paths.count(canonical)!=1: raise SystemExit('canonical stdlib path missing or duplicated')
-          if len(rows)!=1257 or len(set(paths))!=1257: raise SystemExit('runtime manifest duplicate/count mismatch')
-          hits=[p for p in paths if PurePosixPath(p).name=='os.py']
-          if len(hits)!=1 or paths.count(canonical)!=1 or paths.count(pip)!=1: raise SystemExit(f'unexpected layout: os.py={hits}')
-          actual=set()
-          for p in root.rglob('*'):
-              if p.is_symlink(): raise SystemExit('symlink in payload')
-              if p.is_file(): actual.add(p.relative_to(root).as_posix())
-          if actual!=set(paths): raise SystemExit('runtime payload incomplete/extra')
-          for h,p in rows:
-              if hashlib.sha256((root/p).read_bytes()).hexdigest()!=h: raise SystemExit('SHA-256 mismatch: '+p)
-          print(f'PASS: {len(rows)} exact assets hashed; 7 os.py; selected {canonical}')
-          p=Path('output/ncrox-python-integration/overlay/PythonCliNativePlan.java'); s=p.read_text(); old='            File stdlib = findUnique(runtime, "os.py");\n            File pipMain = findUnique(runtime, "pip/__main__.py");'
-          new='            File stdlib = new File(runtime, "lib/python3.14/os.py").getCanonicalFile();\n            File pipMain = new File(runtime, "lib/python3.14/site-packages/pip/__main__.py").getCanonicalFile();\n            if (!stdlib.isFile() || !pipMain.isFile()) throw new IOException("canonical Python stdlib/pip entry missing");'
-          if s.count(old)!=1: raise SystemExit('plan source mismatch')
-          s=s.replace(old,new); a=s.index('    private static File findUnique('); b=s.index('    private static String pythonVersion(',a); s=s[:a]+s[b:]
-          old='            File pythonHome = stdlib.getParentFile().getParentFile().getCanonicalFile();'
-          if s.count(old)!=1: raise SystemExit('pythonHome source mismatch')
-          s=s.replace(old,'            // CPython prefix is exactly the installed runtime root.\n            File pythonHome = runtime.getCanonicalFile();\n            requirePythonPrefix(runtime, pythonHome);')
-          strict='            requireChild(runtime, pythonHome, "Python prefix escaped the installed runtime");'
-          if s.count(strict)!=1: raise SystemExit('strict prefix check mismatch')
-          s=s.replace(strict, '')
-          a=s.index('    private static String pythonVersion('); b=s.index('\n    private static void requireChild(',a)
-          s=s[:a]+'    private static String pythonVersion(File stdlib) throws IOException {\n        String name = stdlib.getParentFile().getName();\n        if (!name.matches(\"python[0-9]+[.][0-9]+\")) throw new IOException(\"cannot derive CPython version from verified stdlib location\");\n        return name;\n    }'+s[b:]
-          anchor='    private static void requireChild(File parent, File child, String message) throws IOException {'
-          helper='    static void requirePythonPrefix(File runtime, File prefix) throws IOException {\n        File r = runtime.getCanonicalFile();\n        File p = prefix.getCanonicalFile();\n        if (!p.equals(r)) throw new IOException(\"Python prefix escaped the installed runtime\");\n    }\n\n'
-          if s.count(anchor)!=1 or 'requirePythonPrefix(File runtime' in s: raise SystemExit('prefix helper insertion point mismatch')
-          s=s.replace(anchor,helper+anchor)
-          cleanup=Path('output/ncrox-python-integration/overlay/PythonRuntimeAssets.java')
-          c=cleanup.read_text()
-          before='    private static void removeStage(File f) {\n        File[] kids = f.listFiles();\n        if (kids != null) for (File k : kids) { if (k.isDirectory()) removeStage(k); else k.delete(); }\n        f.delete();\n    }'
-          after='    private static void removeStage(File f) throws IOException {\n        if (java.nio.file.Files.isSymbolicLink(f.toPath())) {\n            java.nio.file.Files.delete(f.toPath());\n            return;\n        }\n        File[] kids = f.listFiles();\n        if (kids != null) for (File k : kids) removeStage(k);\n        if (f.exists() && !f.delete()) throw new IOException(\"cannot remove Python staging path: \" + f);\n    }'
-          if c.count(before)!=1: raise SystemExit('cleanup source mismatch')
-          cleanup.write_text(c.replace(before,after))
-          p.write_text(s)
-          p=Path('output/ncrox-original-analysis/apk-patch/AndroidManifest.xml'); s=p.read_text(); old='package="org.ncrox.parallel121"'
-          if s.count(old)!=1: raise SystemExit('manifest package pin mismatch')
-          m=s.replace(old,'package="org.ncrox.parallel125"')
-          if 'android:versionName=' in m: raise SystemExit('unexpected pre-existing versionName')
-          m=m.replace('platformBuildVersionName="15">','platformBuildVersionName="15" android:versionName="1.2.2">')
-          p.write_text(m)
-          p=Path('output/ncrox-ci-work/build_combined.py'); s=p.read_text()
-          if s.count('org.ncrox.parallel121')!=1: raise SystemExit('builder package pin mismatch')
-          p.write_text(s.replace('org.ncrox.parallel121','org.ncrox.parallel125'))
-          print('PASS: exact paths, equality-safe prefix, symlink-safe cleanup, package 123')
-          PY
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step04.sh
       - name: Execute Java Python setup regressions
         run: bash ncrox-python-fix-test.sh "$GITHUB_WORKSPACE"
       - name: Integrate initial clone
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java')
-          s = p.read_text()
-          anchor = '            return new LinuxRuntime.Launch(launch.exe, launch.cwd, launch.args, entries);'
-          if s.count(anchor) != 1: raise SystemExit('Git launch anchor differs; refusing integration')
-          p.write_text(s.replace(anchor, '            InitialCloneRuntime.schedule(context, git, new File(nativeDir, "libncroxclone.so"), entries);\n' + anchor))
-          PY
-          python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py --self-test
-          python3 ncrox-initial-clone-host/patch_combined_builder.py output/ncrox-ci-work/build_combined.py
-          python3 ncrox-pkg-core-android-v1/pkg_android_build.py --root "$GITHUB_WORKSPACE" --patch-runner
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step05.sh
       - name: Inject satan-st after clone/pkg composition
         shell: bash
         run: |
           set -euo pipefail
           python3 .ci/satan-st-integrate.py --apply output/ncrox-ci-work/build_combined.py
           python3 .ci/satan-st-integrate.py --verify output/ncrox-ci-work/build_combined.py
+      - name: Test satan-st consent, symlink, alias, and HOME regressions
+        run: python3 -m unittest discover -s satan-st-direct-command/tests -p 'test_*.py' -v
       - name: Build Satanachia Ncrox
         run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk
       - name: Verify app label and package
@@ -315,23 +128,7 @@ jobs:
           printf '%s\n' "$permissions" | grep -F 'android.permission.MANAGE_EXTERNAL_STORAGE'
       - name: Verify clone payload and APK integrity
         shell: bash
-        run: |
-          set -euo pipefail
-          apk=output/ncrox-ci-work/out/Satanachia-Ncrox.apk
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c 4 "$apk"
-          python3 - <<'PY'
-          import zipfile, hashlib
-          p='output/ncrox-ci-work/out/Satanachia-Ncrox.apk'
-          with zipfile.ZipFile(p) as z:
-              names=set(z.namelist())
-              if 'lib/arm64-v8a/libncroxclone.so' not in names: raise SystemExit('clone helper absent')
-              if b'InitialCloneRuntime' not in z.read('classes3.dex'): raise SystemExit('clone runtime absent')
-              if 'lib/arm64-v8a/libsatan-st.so' not in names: raise SystemExit('satan-st helper absent')
-              dex=z.read('classes3.dex')
-              if b'SatanStPermissionBridge' not in dex: raise SystemExit('satan-st bridge absent')
-              if 'lib/arm64-v8a/libbash.so' not in names: raise SystemExit('native Bash payload absent')
-          print('APK SHA-256:', hashlib.sha256(open(p,'rb').read()).hexdigest())
-          PY
+        run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step06.sh
       - name: Upload Satanachia Ncrox
         uses: actions/upload-artifact@v4
         with:

@@ -2,9 +2,6 @@ name: Satanachia Ncrox — satan-st CI
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ncrox-git-python-ci-20261128]
-    paths: [.github/workflows/ncrox-satan-st.yml, .ci/satan-st-integrate.py, satan-st-direct-command/**]
 
 permissions:
   contents: read

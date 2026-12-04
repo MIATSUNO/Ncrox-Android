@@ -309,20 +309,29 @@ class DirectCommandTests(unittest.TestCase):
 
     def test_launch_configuration_is_best_effort_and_preserves_home_and_path(self):
         java = JAVA_PATH.read_text(encoding="utf-8")
-        configure = java[java.index("public static LinuxRuntime.Launch configureLaunch"):]
+        start = java.index("public static LinuxRuntime.Launch configureLaunch")
+        end = java.index("    private static boolean isInteractiveBashLaunch", start)
+        configure = java[start:end]
+        method = configure
         self.assertIn("return original;", configure)
         self.assertIn("if (!installCommand(home, nativeDir)) return original;", configure)
         self.assertIn('env.put("PATH", pathValue + ":" + binPath)', configure)
-        self.assertNotIn('env.put("HOME"', configure)
+        self.assertIn('env.put("HOME", home.getPath())', configure)
+        self.assertIn('homeValue.equals(legacyHomePath)', configure)
+        self.assertIn('!suppliedHome.getCanonicalFile().equals(home)', configure)
+        self.assertLess(configure.index('homeValue.equals(legacyHomePath)'),
+                        configure.index('suppliedHome.getCanonicalFile()'))
+        self.assertNotIn("getCanonicalFile()", method[method.index('String binPath'):])
         self.assertNotIn("new IllegalStateException", configure)
         self.assertIn("original.args.clone()", configure)
-        self.assertIn("!entry.isAbsolute()", configure)
-        self.assertIn("entry.getCanonicalFile().equals(entry.getAbsoluteFile())", configure)
-        self.assertIn('runNative(nativeCommand, "--self-check")', configure)
-        self.assertIn("header[4] == 2", configure)
-        self.assertIn("(header[18] & 255) == 183", configure)
-        self.assertIn("ProcessBuilder(command)", configure)
-        self.assertIn("process.destroyForcibly()", configure)
+        self.assertIn('new File(activity.getFilesDir(), "home").getAbsoluteFile()', configure)
+        self.assertNotIn('new File(activity.getFilesDir(), "home").getCanonicalFile()', configure)
+        self.assertIn('part.equals(binPath) || part.equals(legacyBinPath)', configure)
+        self.assertIn('runNative(nativeCommand, "--self-check")', java)
+        self.assertIn("header[4] == 2", java)
+        self.assertIn("(header[18] & 255) == 183", java)
+        self.assertIn("ProcessBuilder(command)", java)
+        self.assertIn("process.destroyForcibly()", java)
 
     def test_settings_return_requires_a_real_pause_and_fresh_api_check(self):
         java = JAVA_PATH.read_text(encoding="utf-8")

@@ -82,6 +82,16 @@ jobs:
           --root "$GITHUB_WORKSPACE"
       - name: Restore verified runner composition (Store excluded)
         run: python3 output/ncrox-ci-work/restore_composition.py/restore_composition.py --parts ncrox-integration-review-20261128 --root "$GITHUB_WORKSPACE"
+      - name: Apply Git runtime v2 correction
+        run: python3 .ci/apply_git_runtime_v2.py --root "$GITHUB_WORKSPACE"
+      - name: Run initial clone v2 host regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/clone-test"
+          cc -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/clone-test/helper" ncrox-initial-clone-host/ncrox-clone-helper.c
+          javac -J-Xmx256m --release 8 -d "$RUNNER_TEMP/clone-test" ncrox-initial-clone-host/Context.java ncrox-initial-clone-host/InitialCloneRuntime.java ncrox-initial-clone-host/InitialCloneRuntimeHostTest.java
+          java -Xmx256m -cp "$RUNNER_TEMP/clone-test" com.ncrox.satanachia.InitialCloneRuntimeHostTest "$RUNNER_TEMP/clone-test/helper"
       - name: Set app name
         shell: bash
         run: |

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -25,12 +26,30 @@ static int rename_noreplace(const char *src, const char *dst) {
 }
 
 static int run_git(int argc, char **argv) {
+    pid_t child;
+    int status;
     if (argc < 3) return 64;
     if (setpgid(0, 0) != 0) { perror("setpgid"); return 70; }
     if (printf("NCROX_PID:%ld\n", (long)getpid()) < 0 || fflush(stdout) != 0) return 70;
-    execv(argv[2], &argv[2]);
-    perror("execv");
-    return 127;
+    child = fork();
+    if (child < 0) { perror("fork"); return 70; }
+    if (child == 0) {
+        execv(argv[2], &argv[2]);
+        perror("execv");
+        _exit(127);
+    }
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        perror("waitpid"); return 70;
+    }
+    if (WIFSIGNALED(status)) {
+        int sig = WTERMSIG(status);
+        /* Numeric-only marker: no command, environment, path, or credentials. */
+        if (dprintf(STDOUT_FILENO, "NCROX_CHILD_SIGNAL:%d\n", sig) < 0) return 70;
+        return 128 + sig;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 70;
 }
 
 static int signal_group(int argc, char **argv) {

@@ -105,6 +105,22 @@ jobs:
       - name: Integrate initial clone
         shell: bash
         run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step05.sh
+      - name: Correct Java launch syntax (verified)
+        shell: bash
+        run: |
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          import hashlib
+          p=Path('satan-st-direct-command/android/SatanStPermissionBridge.java')
+          data=p.read_bytes()
+          if hashlib.sha256(data).hexdigest() != '44cbf59afce177f8580de1989ea0dd8bd1b1742c6d06896bb4e26bf05e682747': raise SystemExit('Unexpected Java source')
+          old=b'arg.endsWith("/libbash.so"))) return false;'
+          new=b'arg.endsWith("/libbash.so")))) return false;'
+          if data.count(old)!=1: raise SystemExit('Java syntax patch mismatch')
+          data=data.replace(old,new)
+          if hashlib.sha256(data).hexdigest() != 'a8feffd055cca06d2accc556f269fcd170805a96927ee92fb11897798c2aa7ec': raise SystemExit('Patched Java SHA-256 mismatch')
+          p.write_bytes(data)
+          PYFIX
       - name: Inject satan-st after clone/pkg composition
         shell: bash
         run: |

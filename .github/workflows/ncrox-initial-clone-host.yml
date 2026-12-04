@@ -26,3 +26,5 @@ jobs:
           cc -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/clone-test/helper" ncrox-initial-clone-host/ncrox-clone-helper.c
           javac -J-Xmx256m --release 8 -d "$RUNNER_TEMP/clone-test" ncrox-initial-clone-host/Context.java ncrox-initial-clone-host/InitialCloneRuntime.java ncrox-initial-clone-host/InitialCloneRuntimeHostTest.java
           java -Xmx256m -cp "$RUNNER_TEMP/clone-test" com.ncrox.satanachia.InitialCloneRuntimeHostTest "$RUNNER_TEMP/clone-test/helper"
+
+# Run clone regression for integrated diagnostics.

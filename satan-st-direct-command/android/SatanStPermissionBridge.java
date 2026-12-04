@@ -20,6 +20,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -219,7 +225,9 @@ public final class SatanStPermissionBridge {
         if (activity == null || original == null || original.env == null || original.args == null)
             return original;
         try {
-            File home = new File(activity.getFilesDir(), "home").getCanonicalFile();
+            // Check the original lexical path before any canonicalization; a symlinked
+            // HOME must not be converted into an apparently safe target directory.
+            File home = new File(activity.getFilesDir(), "home").getAbsoluteFile();
             if (!isSafeDirectory(home)) return original;
             LinkedHashMap<String, String> env = new LinkedHashMap<>();
             String homeValue = null;
@@ -235,19 +243,42 @@ public final class SatanStPermissionBridge {
                 if ("HOME".equals(key)) homeValue = value;
                 if ("PATH".equals(key)) pathValue = value;
             }
-            // Never repair/replace HOME. Only augment the exact app-private Bash HOME.
-            if (homeValue == null || !homeValue.equals(home.getPath())
-                    || pathValue == null || !isSafePath(pathValue)) return original;
+            // HOME may use only the canonical spelling or Android's fixed legacy app-data alias.
+            // Whitelist the spelling before canonical resolution so arbitrary symlink-controlled
+            // HOME paths are never followed. Android maps /data/data/<pkg> to /data/user/0/<pkg>.
+            if (homeValue == null || pathValue == null) return original;
+            File suppliedHome = new File(homeValue);
+            String packageName = activity.getPackageName();
+            String legacyHomePath = new File(new File("/data/data", packageName),
+                    "files/home").getPath();
+            String userZeroHomePath = new File(new File("/data/user/0", packageName),
+                    "files/home").getPath();
+            boolean canonicalHomeValue = homeValue.equals(home.getPath());
+            boolean legacyHomeValue = homeValue.equals(legacyHomePath);
+            boolean canonicalUserZeroHome = home.getPath().equals(userZeroHomePath);
+            if (!suppliedHome.isAbsolute() || (!canonicalHomeValue && !legacyHomeValue)
+                    || (legacyHomeValue && !canonicalUserZeroHome)
+                    || !suppliedHome.getCanonicalFile().equals(home)
+                    || !isSafePath(pathValue, home, packageName)) return original;
 
             File nativeDir = new File(activity.getApplicationInfo().nativeLibraryDir);
             if (!installCommand(home, nativeDir)) return original;
-            File bin = new File(home, "bin").getCanonicalFile();
-            String binPath = bin.getPath();
+            boolean interactiveBash = isInteractiveBashLaunch(original, nativeDir);
+            if (!installShellCommands(home, nativeDir)) return original;
+            // Do not canonicalize PATH entries or HOME/bin here: canonical resolution would
+            // follow arbitrary PATH symlinks. The native installer independently uses openat
+            // with O_NOFOLLOW for HOME/bin; append its canonical-parent spelling only.
+            env.put("HOME", home.getPath());
+            String binPath = new File(home, "bin").getAbsolutePath();
+            String legacyBinPath = new File(suppliedHome, "bin").getPath();
+            boolean pathHasBin = false;
             for (String part : pathValue.split(":", -1))
-                if (part.equals(binPath)) return original;
-
-            // Append, never prepend: existing command resolution order is preserved.
-            env.put("PATH", pathValue + ":" + binPath);
+                if (part.equals(binPath) || part.equals(legacyBinPath)) pathHasBin = true;
+            // Only the verified interactive Bash PTY receives this prompt.
+            if (interactiveBash) env.put("PS1", "0───────~$[ ");
+            // Append without changing command resolution order.
+            if (!pathHasBin) env.put("PATH", pathValue + ":" + binPath);
+            if (pathHasBin && canonicalHomeValue && !interactiveBash) return original;
             String[] envp = new String[env.size()];
             int index = 0;
             for (Map.Entry<String, String> entry : env.entrySet())
@@ -259,18 +290,108 @@ public final class SatanStPermissionBridge {
         }
     }
 
+    /** Called at the foreground PTY handoff; explicit command/script modes are excluded. */
+    private static boolean isInteractiveBashLaunch(LinuxRuntime.Launch launch, File nativeDir) {
+        if (launch == null || launch.exe == null || launch.args == null) return false;
+        try {
+            File bash = new File(nativeDir, "libbash.so").getAbsoluteFile();
+            File executable = new File(launch.exe);
+            if (Files.isSymbolicLink(bash.toPath()) || !bash.isFile() || !bash.canExecute()
+                    || !bash.getCanonicalFile().equals(bash) || !executable.isAbsolute()
+                    || !executable.getCanonicalFile().equals(bash)) return false;
+            for (int i=0; i<launch.args.length; i++) {
+                String arg=launch.args[i];
+                if (arg == null || arg.equals("-c") || arg.equals("-s")
+                        || arg.equals("--command") || arg.startsWith("--command=")) return false;
+                if (arg.startsWith("-") && !arg.startsWith("--") && arg.length()>1
+                        && arg.indexOf('c',1)>=0) return false;
+                if (!arg.startsWith("-") && !(i==0 && (arg.equals("bash")
+                        || arg.equals("libbash.so") || arg.endsWith("/libbash.so"))) return false;
+            }
+            return true;
+        } catch (Exception | LinkageError e) { return false; }
+    }
+
+    /** Installs only absent commands below the already-validated private HOME/bin. */
+    private static boolean installShellCommands(File home, File nativeDir) {
+        try {
+            File bin=new File(home, "bin").getCanonicalFile();
+            if (!isSafeDirectory(bin) || !bin.getParentFile().equals(home)) return false;
+            File bash=new File(nativeDir, "libbash.so").getAbsoluteFile();
+            if (Files.isSymbolicLink(bash.toPath()) || !isArm64Pie(bash)
+                    || !bash.getCanonicalFile().equals(bash)) return false;
+            File alias=new File(bin, "bash");
+            if (Files.exists(alias.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isSymbolicLink(alias.toPath()) || !alias.getCanonicalFile().equals(bash)) return false;
+            } else {
+                try { Files.createSymbolicLink(alias.toPath(), bash.toPath()); }
+                catch (FileAlreadyExistsException raced) {
+                    if (!Files.isSymbolicLink(alias.toPath()) || !alias.getCanonicalFile().equals(bash)) return false;
+                }
+            }
+            return ensureFallback(bin, "clear", "#!/system/bin/sh" + ((char)10)
+                    + "printf '\\033[H\\033[2J'" + ((char)10))
+                    && ensureFallback(bin, "ls", "#!/system/bin/sh" + ((char)10)
+                    + "exec /system/bin/ls \"$@\"" + ((char)10));
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "Could not install shell conveniences; existing files were preserved", e);
+            return false;
+        }
+    }
+
+    private static boolean ensureFallback(File bin, String name, String body) throws IOException {
+        File file=new File(bin,name);
+        if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return true;
+        boolean created=false;
+        try {
+            Files.createFile(file.toPath(), PosixFilePermissions.asFileAttribute(EnumSet.of(
+                    PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE)));
+            created=true;
+            Files.write(file.toPath(), body.getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+            return !Files.isSymbolicLink(file.toPath()) && file.isFile() && file.canExecute();
+        } catch (FileAlreadyExistsException raced) { return true; }
+        catch (IOException | RuntimeException | LinkageError e) {
+            if (created && !Files.isSymbolicLink(file.toPath()))
+                try { Files.deleteIfExists(file.toPath()); } catch (IOException ignored) { }
+            throw e;
+        }
+    }
+
     private static boolean isSafeDirectory(File directory) throws IOException {
         return directory.isDirectory() && !Files.isSymbolicLink(directory.toPath())
                 && directory.getCanonicalFile().equals(directory.getAbsoluteFile());
     }
 
-    private static boolean isSafePath(String path) throws IOException {
+    /**
+     * Preserve the original canonical-path rule, with one narrow exception for the exact
+     * PythonBootstrap /data/data/<package>/files/home/.local/bin entry on Android user 0.
+     */
+    private static boolean isSafePath(String path, File canonicalHome, String packageName)
+            throws IOException {
         if (path.length() == 0) return false;
+        File home = canonicalHome.getAbsoluteFile();
+        File localBin = new File(home, ".local/bin").getAbsoluteFile();
+        boolean canonicalLocalBin = localBin.getCanonicalFile().equals(localBin);
+        String expectedUserZeroHome = new File(new File("/data/user/0", packageName),
+                "files/home").getPath();
+        boolean homeIsUserZero = home.getPath().equals(expectedUserZeroHome);
+        String legacyLocalBinPath = new File(
+                new File(new File("/data/data", packageName), "files/home"),
+                ".local/bin").getPath();
+        boolean exactLegacyLocalBin = homeIsUserZero && canonicalLocalBin
+                && new File(legacyLocalBinPath).getCanonicalFile().equals(localBin);
+
         for (String part : path.split(":", -1)) {
-            if (part.length() == 0) return false;
+            if (part.length() == 0 || part.indexOf('\0') >= 0) return false;
             File entry = new File(part);
-            if (!entry.isAbsolute() || !entry.getCanonicalFile().equals(entry.getAbsoluteFile()))
+            if (!entry.isAbsolute()) return false;
+            if (part.equals(legacyLocalBinPath)) {
+                if (!exactLegacyLocalBin) return false;
+            } else if (!entry.getCanonicalFile().equals(entry.getAbsoluteFile())) {
                 return false;
+            }
         }
         return true;
     }

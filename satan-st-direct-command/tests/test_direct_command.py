@@ -307,31 +307,61 @@ class DirectCommandTests(unittest.TestCase):
         self.assertEqual("preserve", target.read_text())
         self.assertFalse((outside / "satan-st").exists())
 
-    def test_launch_configuration_is_best_effort_and_preserves_home_and_path(self):
+    def test_helper_failures_do_not_gate_prompt_or_path_and_home_is_untouched(self):
         java = JAVA_PATH.read_text(encoding="utf-8")
         start = java.index("public static LinuxRuntime.Launch configureLaunch")
         end = java.index("    private static boolean isInteractiveBashLaunch", start)
         configure = java[start:end]
-        method = configure
-        self.assertIn("return original;", configure)
-        self.assertIn("if (!installCommand(home, nativeDir)) return original;", configure)
-        self.assertIn('env.put("PATH", pathValue + ":" + binPath)', configure)
+        self.assertIn("return original;", configure)  # Only validation failures may retain the input.
+        self.assertIn('env.put("PS1", "0───────~$[ ")', configure)
+        self.assertIn('env.put("PATH", pathValue.length() == 0', configure)
+        self.assertIn('new File(filesDir, "satan-st-runtime")', configure)
         self.assertIn('env.put("HOME", home.getPath())', configure)
         self.assertIn('homeValue.equals(legacyHomePath)', configure)
         self.assertIn('!suppliedHome.getCanonicalFile().equals(home)', configure)
         self.assertLess(configure.index('homeValue.equals(legacyHomePath)'),
                         configure.index('suppliedHome.getCanonicalFile()'))
-        self.assertNotIn("getCanonicalFile()", method[method.index('String binPath'):])
-        self.assertNotIn("new IllegalStateException", configure)
+        aliases_start = configure.index("// Independent best-effort installs")
+        aliases_end = configure.index("String[] envp", aliases_start)
+        aliases = configure[aliases_start:aliases_end]
+        self.assertIn("installShellCommands(runtimeHome, nativeDir)", aliases)
+        self.assertIn("installCommand(runtimeHome, nativeDir)", aliases)
+        self.assertNotIn("return original;", aliases)
+        self.assertLess(configure.index('env.put("PS1"'), aliases_start + aliases.index("installShellCommands"))
+        self.assertLess(configure.index('env.put("PATH"'), aliases_start + aliases.index("installShellCommands"))
+        self.assertNotIn("installCommand(home, nativeDir)", configure)
+        self.assertNotIn("installShellCommands(home, nativeDir)", configure)
+        self.assertNotIn('new File(home, "bin")', configure)
         self.assertIn("original.args.clone()", configure)
-        self.assertIn('new File(activity.getFilesDir(), "home").getAbsoluteFile()', configure)
-        self.assertNotIn('new File(activity.getFilesDir(), "home").getCanonicalFile()', configure)
-        self.assertIn('part.equals(binPath) || part.equals(legacyBinPath)', configure)
+        self.assertIn("private static boolean ensureRuntimeHome", java)
+        self.assertIn("Files.createDirectory(child.toPath()", java)
+        self.assertIn("LinkOption.NOFOLLOW_LINKS", java)
         self.assertIn('runNative(nativeCommand, "--self-check")', java)
         self.assertIn("header[4] == 2", java)
         self.assertIn("(header[18] & 255) == 183", java)
         self.assertIn("ProcessBuilder(command)", java)
         self.assertIn("process.destroyForcibly()", java)
+
+        self.assertIn('Log.e(TAG, "Bash aliases unavailable; prompt and PATH remain enabled")', aliases)
+        self.assertIn('Log.e(TAG, "satan-st helper unavailable', aliases)
+        self.assertIn("return new LinuxRuntime.Launch(original.exe, original.cwd, original.args.clone(), envp);",
+                      configure)
+
+    def test_app_private_alias_directory_does_not_create_home_bin(self):
+        # Exercise the real native alias installer against a distinct runtime directory.
+        native_dir = self.root / "native"
+        native_dir.mkdir(mode=0o700)
+        native = native_dir / "libsatan-st.so"
+        os.link(self.binary, native); native.chmod(0o700)
+        runtime = self.root / "files" / "satan-st-runtime"
+        runtime.mkdir(parents=True, mode=0o700)
+        result = subprocess.run([str(native), "--install-alias", str(runtime), str(native)],
+                                capture_output=True, timeout=2)
+        self.assertEqual(0, result.returncode, result.stderr)
+        alias = runtime / "bin" / "satan-st"
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(str(native), os.readlink(alias))
+        self.assertFalse((self.home / "bin").exists())
 
     def test_settings_return_requires_a_real_pause_and_fresh_api_check(self):
         java = JAVA_PATH.read_text(encoding="utf-8")

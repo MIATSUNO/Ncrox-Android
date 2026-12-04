@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** One-time, non-blocking initial checkout using the already packaged Bionic Git. */
 final class InitialCloneRuntime {
@@ -130,9 +131,11 @@ final class InitialCloneRuntime {
             File runtime = new File(canonicalFiles, "git-native-runtime-v1");
             File tmp = new File(runtime, "tmp");
             File home = new File(canonicalFiles, "git-clone-home");
+            File templates = new File(runtime, ".empty-git-templates-" + UUID.randomUUID().toString());
             requirePrivateDirectory(runtime);
             requirePrivateDirectory(tmp);
             requirePrivateDirectory(home);
+            createEmptyTemplateDirectory(runtime, templates);
             File expectedGit = new File(loaderPath(configuredEnvironment), "libgit.so").getCanonicalFile();
             if (git == null || !git.isFile() || !git.canExecute()
                     || !git.getCanonicalFile().equals(expectedGit))
@@ -141,13 +144,15 @@ final class InitialCloneRuntime {
             stage = new File(canonicalFiles, ".ncrox-clone-stage-" + UUID.randomUUID().toString());
             if (Files.exists(stage.toPath(), LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("unique staging path unexpectedly exists");
-            Map<String, String> env = cloneEnvironment(configuredEnvironment, home, tmp);
+            Map<String, String> env = cloneEnvironment(configuredEnvironment, home, tmp, templates);
             List<String> command = new ArrayList<String>(Arrays.asList(
                     git.getAbsolutePath(), "clone", "--depth=1", "--", REPOSITORY, stage.getAbsolutePath()));
+            verifyEmptyTemplateDirectory(runtime, templates);
             log.line("START repository=" + REPOSITORY + " destination=" + destination.getName()
                     + " staging=" + stage.getName() + " timeout_ms=" + timeoutMs);
             Process process = starter.start(command, canonicalFiles, env);
-            Thread drain = drainOutput(process.getInputStream(), log);
+            AtomicInteger childSignal = new AtomicInteger(0);
+            Thread drain = drainOutput(process.getInputStream(), log, childSignal);
             boolean completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
             if (!completed) {
                 log.line("TIMEOUT; terminating Git process");
@@ -169,7 +174,11 @@ final class InitialCloneRuntime {
             drain.join(KILL_GRACE_MS);
             int code = process.exitValue();
             if (code != 0) {
-                log.line("FAILED git_exit=" + code + "; staging retained: " + stage.getName());
+                int signal = childSignal.get();
+                String detail = signal > 0
+                        ? " git_signal=" + signal + "(" + signalName(signal) + ")"
+                        : (code == 139 ? " signal_status=unknown(no native signal marker)" : "");
+                log.line("FAILED git_exit=" + code + detail + "; staging retained: " + stage.getName());
                 return "GIT_FAILED";
             }
             verifyFreshClone(stage);
@@ -253,7 +262,8 @@ final class InitialCloneRuntime {
         return path;
     }
 
-    private static Map<String, String> cloneEnvironment(String[] configured, File home, File tmp) throws IOException {
+    private static Map<String, String> cloneEnvironment(String[] configured, File home, File tmp, File templates) throws IOException {
+        verifyEmptyTemplateDirectory(templates.getParentFile(), templates);
         Map<String, String> source = parse(configured);
         String loader = source.get("LD_LIBRARY_PATH");
         String execPath = source.get("GIT_EXEC_PATH");
@@ -264,6 +274,7 @@ final class InitialCloneRuntime {
                 + ":/system/bin:/system/xbin");
         env.put("LD_LIBRARY_PATH", loader);
         env.put("GIT_EXEC_PATH", execPath);
+        env.put("GIT_TEMPLATE_DIR", templates.getCanonicalPath());
         env.put("GIT_SSL_CAINFO", ca);
         env.put("GIT_CONFIG_NOSYSTEM", "1");
         env.put("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -293,6 +304,42 @@ final class InitialCloneRuntime {
         return map;
     }
 
+    private static void createEmptyTemplateDirectory(File runtime, File templates) throws IOException {
+        Path parent = runtime.toPath().toAbsolutePath().normalize();
+        Path path = templates.toPath().toAbsolutePath().normalize();
+        if (!parent.equals(path.getParent())) throw new IOException("Git templates path escaped private runtime");
+        try {
+            Files.createDirectory(path);
+        } catch (java.nio.file.FileAlreadyExistsException e) {
+            throw new IOException("unique Git templates path already exists", e);
+        }
+        verifyEmptyTemplateDirectory(runtime, templates);
+    }
+
+    private static void verifyEmptyTemplateDirectory(File runtime, File templates) throws IOException {
+        Path parent = runtime.toPath().toAbsolutePath().normalize();
+        Path path = templates.toPath().toAbsolutePath().normalize();
+        if (!parent.equals(path.getParent()) || Files.isSymbolicLink(parent)
+                || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                || !path.equals(path.toRealPath(LinkOption.NOFOLLOW_LINKS)))
+            throw new IOException("Git templates path is not a real private directory");
+        try (java.nio.file.DirectoryStream<Path> contents = Files.newDirectoryStream(path)) {
+            if (contents.iterator().hasNext()) throw new IOException("Git templates directory is not empty");
+        }
+    }
+
+    private static String signalName(int signal) {
+        if (signal == 4) return "SIGILL";
+        if (signal == 6) return "SIGABRT";
+        if (signal == 7) return "SIGBUS";
+        if (signal == 8) return "SIGFPE";
+        if (signal == 9) return "SIGKILL";
+        if (signal == 11) return "SIGSEGV";
+        if (signal == 15) return "SIGTERM";
+        return "SIG" + signal;
+    }
+
     private static void requirePrivateDirectory(File dir) throws IOException {
         Path path = dir.toPath().toAbsolutePath().normalize();
         if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -316,7 +363,7 @@ final class InitialCloneRuntime {
         if (!text.contains("url = " + REPOSITORY)) throw new IOException("staging remote URL differs from pinned repository");
     }
 
-    private static Thread drainOutput(final InputStream input, final LogWriter log) {
+    private static Thread drainOutput(final InputStream input, final LogWriter log, final AtomicInteger childSignal) {
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
                 ByteArrayOutputStream line = new ByteArrayOutputStream();
@@ -326,12 +373,12 @@ final class InitialCloneRuntime {
                     while ((count = input.read(buffer)) != -1) {
                         for (int i = 0; i < count; i++) {
                             if (buffer[i] == '\n' || line.size() >= 2048) {
-                                log.line("GIT " + new String(line.toByteArray(), StandardCharsets.UTF_8));
+                                logOutputLine(line.toByteArray(), log, childSignal);
                                 line.reset();
                             } else if (buffer[i] != '\r') line.write(buffer[i]);
                         }
                     }
-                    if (line.size() > 0) log.line("GIT " + new String(line.toByteArray(), StandardCharsets.UTF_8));
+                    if (line.size() > 0) logOutputLine(line.toByteArray(), log, childSignal);
                 } catch (Exception e) {
                     try { log.line("LOG_DRAIN_ERROR " + safeMessage(e)); } catch (Exception ignored) {}
                 } finally {
@@ -342,6 +389,25 @@ final class InitialCloneRuntime {
         t.setDaemon(true);
         t.start();
         return t;
+    }
+
+    private static void logOutputLine(byte[] bytes, LogWriter log, AtomicInteger childSignal) throws IOException {
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        String prefix = "NCROX_CHILD_SIGNAL:";
+        if (text.startsWith(prefix)) {
+            String value = text.substring(prefix.length());
+            try {
+                int signal = Integer.parseInt(value);
+                if (signal > 0 && signal < 128) {
+                    childSignal.compareAndSet(0, signal);
+                    log.line("GIT_CHILD_TERMINATED_BY_SIGNAL signal=" + signal + "(" + signalName(signal) + ")");
+                    return;
+                }
+            } catch (NumberFormatException ignored) { }
+            log.line("GIT_CHILD_SIGNAL_MARKER_INVALID");
+            return;
+        }
+        log.line("GIT " + text);
     }
 
     private static String safeMessage(Exception e) {

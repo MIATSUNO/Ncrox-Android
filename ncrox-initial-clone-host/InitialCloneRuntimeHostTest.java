@@ -1,6 +1,7 @@
 package com.ncrox.satanachia;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -31,7 +32,8 @@ public final class InitialCloneRuntimeHostTest {
         String runtime = new File(root, "git-native-runtime-v1").getAbsolutePath();
         return new String[] {
                 "LD_LIBRARY_PATH=" + new File(root, "nativeLibs").getAbsolutePath(), "GIT_EXEC_PATH=" + runtime + "/libexec/git-core",
-                "GIT_SSL_CAINFO=" + root + "/ca.pem", "GIT_SSL_NO_VERIFY=1", "GIT_CONFIG_COUNT=1",
+                "GIT_SSL_CAINFO=" + root + "/ca.pem", "GIT_SSL_NO_VERIFY=1", "GIT_TEMPLATE_DIR=/untrusted/templates",
+                "GIT_TRACE2_EVENT=/untrusted/trace", "GIT_TRACE_REDACT=0", "GIT_CONFIG_COUNT=1",
                 "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/tmp/untrusted", "HOME=/untrusted"
         };
     }
@@ -42,7 +44,10 @@ public final class InitialCloneRuntimeHostTest {
         boolean destroyed, forced;
         FakeProcess(boolean timeout, int code) { this.timeout = timeout; this.code = code; }
         @Override public OutputStreamStub getOutputStream() { return new OutputStreamStub(); }
-        @Override public InputStream getInputStream() { return new ByteArrayInputStream("simulated clone output\n".getBytes(StandardCharsets.UTF_8)); }
+        @Override public InputStream getInputStream() {
+            String output = code == 139 ? "NCROX_CHILD_SIGNAL:11\n" : "simulated clone output\n";
+            return new ByteArrayInputStream(output.getBytes(StandardCharsets.UTF_8));
+        }
         @Override public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
         @Override public int waitFor() { return code; }
         @Override public boolean waitFor(long time, TimeUnit unit) { return !timeout || forced; }
@@ -66,6 +71,15 @@ public final class InitialCloneRuntimeHostTest {
                 captured[0] = command.get(5);
                 ok(!env.containsKey("GIT_SSL_NO_VERIFY") && !env.containsKey("core.hooksPath"),
                         "untrusted inherited Git configuration discarded");
+                File templates = new File(env.get("GIT_TEMPLATE_DIR"));
+                ok(env.get("GIT_TEMPLATE_DIR") != null && templates.isDirectory() && !Files.isSymbolicLink(templates.toPath())
+                        && templates.getCanonicalFile().equals(templates), "Git templates path is a real, canonical directory");
+                try (java.nio.file.DirectoryStream<java.nio.file.Path> contents = Files.newDirectoryStream(templates.toPath())) {
+                    ok(!contents.iterator().hasNext(), "Git templates directory is empty");
+                }
+                ok(!"/untrusted/templates".equals(env.get("GIT_TEMPLATE_DIR"))
+                        && !env.containsKey("GIT_TRACE2_EVENT") && !env.containsKey("GIT_TRACE_REDACT"),
+                        "template override is isolated and inherited tracing is discarded");
                 ok("https".equals(env.get("GIT_ALLOW_PROTOCOL"))
                         && "http.sslVerify".equals(env.get("GIT_CONFIG_KEY_0"))
                         && "true".equals(env.get("GIT_CONFIG_VALUE_0")), "HTTPS and certificate verification enforced");
@@ -118,6 +132,13 @@ public final class InitialCloneRuntimeHostTest {
         String failure = InitialCloneRuntime.performClone(failed, new File(failed, "git-native-runtime-v1/bin/git"), helper, environment(failed), starter(9, false, false, stage), 5000);
         ok("GIT_FAILED".equals(failure) && new File(stage[0]).isDirectory(), "failed clone staging is retained, never recursively deleted");
 
+        File crashed = fixture(); stage[0] = null;
+        String crashResult = InitialCloneRuntime.performClone(crashed, new File(crashed, "git-native-runtime-v1/bin/git"), helper,
+                environment(crashed), starter(139, false, false, stage), 5000);
+        String crashLog = new String(Files.readAllBytes(new File(crashed, InitialCloneRuntime.LOG_NAME).toPath()), StandardCharsets.UTF_8);
+        ok("GIT_FAILED".equals(crashResult) && crashLog.contains("git_exit=139 git_signal=11(SIGSEGV)"),
+                "SIGSEGV signal is distinguished from an unexplained exit 139");
+
         File timed = fixture(); stage[0] = null;
         final FakeProcess[] timedProcess = new FakeProcess[1];
         InitialCloneRuntime.ProcessStarter timeoutStarter = new InitialCloneRuntime.ProcessStarter() {
@@ -137,6 +158,13 @@ public final class InitialCloneRuntimeHostTest {
 
         InitialCloneRuntime.GroupProcessStarter realStarter = new InitialCloneRuntime.GroupProcessStarter(helper);
         Map<String, String> localEnv = new HashMap<String, String>(); localEnv.put("PATH", "/usr/bin:/bin");
+        Process segv = realStarter.start(java.util.Arrays.asList("/bin/sh", "-c", "kill -SEGV $$"), new File("."), localEnv);
+        ok(segv.waitFor(3, TimeUnit.SECONDS) && segv.exitValue() == 139, "native supervisor returns conventional exit code for SIGSEGV");
+        ByteArrayOutputStream signalOutput = new ByteArrayOutputStream();
+        byte[] signalBuffer = new byte[256]; int signalBytes;
+        while ((signalBytes = segv.getInputStream().read(signalBuffer)) != -1) signalOutput.write(signalBuffer, 0, signalBytes);
+        ok(signalOutput.toString("UTF-8").contains("NCROX_CHILD_SIGNAL:11"), "native helper reports exact child signal without command or environment");
+
         Process tree = realStarter.start(java.util.Arrays.asList("/bin/sh", "-c", "sleep 30 & wait"), new File("."), localEnv);
         ok(!tree.waitFor(50, TimeUnit.MILLISECONDS), "local process group started and remained bounded");
         tree.destroy();

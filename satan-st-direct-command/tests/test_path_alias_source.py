@@ -42,13 +42,14 @@ def java_path_model(path_value, canonical_home, package, data_root):
     return True
 
 
-def append_private_bin(path_value, canonical_home, data_root):
+def append_runtime_bin(path_value, canonical_home, data_root):
     if not java_path_model(path_value, canonical_home, PACKAGE, data_root):
         return None
-    private_bin = str(Path(canonical_home) / "bin")
-    if private_bin in path_value.split(":"):
+    files_dir = Path(canonical_home).parent
+    runtime_bin = str(files_dir / "satan-st-runtime" / "bin")
+    if runtime_bin in path_value.split(":"):
         return path_value
-    return path_value + ":" + private_bin
+    return path_value + ":" + runtime_bin
 
 
 class PathAliasRegression(unittest.TestCase):
@@ -70,7 +71,11 @@ class PathAliasRegression(unittest.TestCase):
         self.assertIn("!isSafePath(pathValue, home, packageName)", configure)
         self.assertLess(configure.index("suppliedHome.getCanonicalFile().equals(home)"),
                         configure.index("!isSafePath(pathValue, home, packageName)"))
-        self.assertIn('env.put("PATH", pathValue + ":" + binPath)', configure)
+        self.assertIn('new File(filesDir, "satan-st-runtime")', configure)
+        self.assertNotIn('new File(home, "bin")', configure)
+        self.assertIn('env.put("PATH", pathValue.length() == 0', configure)
+        self.assertIn("installCommand(runtimeHome, nativeDir)", configure)
+        self.assertIn("installShellCommands(runtimeHome, nativeDir)", configure)
 
     def test_exact_user_zero_pythonbootstrap_alias_is_accepted_in_place(self):
         with tempfile.TemporaryDirectory(prefix="satan-st-path-alias-") as td:
@@ -78,7 +83,10 @@ class PathAliasRegression(unittest.TestCase):
             canonical = root / "data/user/0" / PACKAGE / "files/home"
             local_bin = canonical / ".local/bin"
             local_bin.mkdir(parents=True)
-            (canonical / "bin").mkdir()
+            home_bin = canonical / "bin"
+            home_bin.mkdir()
+            existing_dotfile = home_bin / "keep-me"
+            existing_dotfile.write_text("user data")
             alias_root = root / "data/data"
             alias_root.parent.mkdir(parents=True, exist_ok=True)
             alias_root.symlink_to(root / "data/user/0", target_is_directory=True)
@@ -86,9 +94,11 @@ class PathAliasRegression(unittest.TestCase):
             original = ":".join([str(root / "system/bin"), str(alias), str(root / "system/xbin")])
 
             self.assertTrue(java_path_model(original, canonical, PACKAGE, root))
-            result = append_private_bin(original, canonical, root)
+            result = append_runtime_bin(original, canonical, root)
             self.assertEqual(result.split(":" )[:3], original.split(":"))
-            self.assertEqual(result.split(":" )[-1], str(canonical / "bin"))
+            self.assertEqual(result.split(":" )[-1], str(canonical.parent / "satan-st-runtime" / "bin"))
+            self.assertEqual(existing_dotfile.read_text(), "user data")
+            self.assertEqual(list(home_bin.iterdir()), [existing_dotfile])
 
             # Only this exact alias spelling receives the exception.
             for altered in (str(alias) + "/", str(alias) + "/.",

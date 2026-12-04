@@ -220,15 +220,15 @@ public final class SatanStPermissionBridge {
         }
     }
 
-    /** Safely add only the alias; any configuration failure leaves Bash launch unchanged. */
+    /** Add app-private shell aliases best-effort; never make them a prerequisite for Bash. */
     public static LinuxRuntime.Launch configureLaunch(Activity activity, LinuxRuntime.Launch original) {
         if (activity == null || original == null || original.env == null || original.args == null)
             return original;
         try {
-            // Check the original lexical path before any canonicalization; a symlinked
-            // HOME must not be converted into an apparently safe target directory.
-            File home = new File(activity.getFilesDir(), "home").getAbsoluteFile();
-            if (!isSafeDirectory(home)) return original;
+            // Keep the canonical app HOME check, but never create or modify files under it.
+            File filesDir = activity.getFilesDir().getAbsoluteFile();
+            File home = new File(filesDir, "home").getAbsoluteFile();
+            if (!isSafeDirectory(filesDir) || !isSafeDirectory(home)) return original;
             LinkedHashMap<String, String> env = new LinkedHashMap<>();
             String homeValue = null;
             String pathValue = null;
@@ -243,9 +243,8 @@ public final class SatanStPermissionBridge {
                 if ("HOME".equals(key)) homeValue = value;
                 if ("PATH".equals(key)) pathValue = value;
             }
-            // HOME may use only the canonical spelling or Android's fixed legacy app-data alias.
-            // Whitelist the spelling before canonical resolution so arbitrary symlink-controlled
-            // HOME paths are never followed. Android maps /data/data/<pkg> to /data/user/0/<pkg>.
+            // Permit only the canonical HOME or the exact /data/data alias for Android user 0.
+            // Validate spelling before canonical resolution; never follow an arbitrary HOME link.
             if (homeValue == null || pathValue == null) return original;
             File suppliedHome = new File(homeValue);
             String packageName = activity.getPackageName();
@@ -262,30 +261,65 @@ public final class SatanStPermissionBridge {
                     || !isSafePath(pathValue, home, packageName)) return original;
 
             File nativeDir = new File(activity.getApplicationInfo().nativeLibraryDir);
-            if (!installCommand(home, nativeDir)) return original;
             boolean interactiveBash = isInteractiveBashLaunch(original, nativeDir);
-            if (!installShellCommands(home, nativeDir)) return original;
-            // Do not canonicalize PATH entries or HOME/bin here: canonical resolution would
-            // follow arbitrary PATH symlinks. The native installer independently uses openat
-            // with O_NOFOLLOW for HOME/bin; append its canonical-parent spelling only.
+            File runtimeHome = new File(filesDir, "satan-st-runtime").getAbsoluteFile();
+            File runtimeBin = new File(runtimeHome, "bin").getAbsoluteFile();
+
+            // The actual HOME is normalized for the no-follow native helper, but its contents
+            // are untouched. Use a separate private app-data directory for all command aliases.
             env.put("HOME", home.getPath());
-            String binPath = new File(home, "bin").getAbsolutePath();
-            String legacyBinPath = new File(suppliedHome, "bin").getPath();
-            boolean pathHasBin = false;
-            for (String part : pathValue.split(":", -1))
-                if (part.equals(binPath) || part.equals(legacyBinPath)) pathHasBin = true;
-            // Only the verified interactive Bash PTY receives this prompt.
             if (interactiveBash) env.put("PS1", "0───────~$[ ");
-            // Append without changing command resolution order.
-            if (!pathHasBin) env.put("PATH", pathValue + ":" + binPath);
-            if (pathHasBin && canonicalHomeValue && !interactiveBash) return original;
+
+            // Prepare only the validated app-private PATH directory. A helper failure below is
+            // separate; an unsafe/uncreatable directory is never added to PATH.
+            boolean runtimeReady = false;
+            try {
+                runtimeReady = ensureRuntimeHome(filesDir, runtimeHome)
+                        && ensurePrivateChildDirectory(runtimeHome, "bin") != null;
+            } catch (Exception | LinkageError e) {
+                Log.e(TAG, "Could not prepare app-private runtime directory; prompt remains enabled", e);
+            }
+            if (runtimeReady) {
+                boolean pathHasRuntimeBin = false;
+                for (String part : pathValue.split(":", -1))
+                    if (part.equals(runtimeBin.getPath())) pathHasRuntimeBin = true;
+                if (!pathHasRuntimeBin) {
+                    env.put("PATH", pathValue.length() == 0
+                            ? runtimeBin.getPath() : pathValue + ":" + runtimeBin.getPath());
+                }
+            } else {
+                Log.e(TAG, "App-private shell bin unavailable; preserving the original PATH");
+            }
+
+            // Independent best-effort installs: a missing/non-executable helper or a failed
+            // convenience alias must not suppress the prompt or a verified PATH entry.
+            if (runtimeReady) {
+                boolean shellCommands = false;
+                try { shellCommands = installShellCommands(runtimeHome, nativeDir); }
+                catch (Exception | LinkageError e) {
+                    Log.e(TAG, "Could not install Bash aliases in app-private runtime bin", e);
+                }
+                if (!shellCommands)
+                    Log.e(TAG, "Bash aliases unavailable; prompt and PATH remain enabled");
+
+                boolean satanSt = false;
+                try { satanSt = installCommand(runtimeHome, nativeDir); }
+                catch (Exception | LinkageError e) {
+                    Log.e(TAG, "Could not install satan-st in app-private runtime bin", e);
+                }
+                if (!satanSt)
+                    Log.e(TAG, "satan-st helper unavailable (ELF execution/permissions/path); Bash remains enabled");
+            } else {
+                Log.e(TAG, "App-private shell runtime directory unavailable; prompt and PATH remain enabled");
+            }
+
             String[] envp = new String[env.size()];
             int index = 0;
             for (Map.Entry<String, String> entry : env.entrySet())
                 envp[index++] = entry.getKey() + "=" + entry.getValue();
             return new LinuxRuntime.Launch(original.exe, original.cwd, original.args.clone(), envp);
         } catch (Exception | LinkageError e) {
-            Log.w(TAG, "Could not configure satan-st; Bash launch inputs remain untouched", e);
+            Log.w(TAG, "Could not validate satan-st launch paths; Bash launch inputs remain untouched", e);
             return original;
         }
     }
@@ -306,21 +340,21 @@ public final class SatanStPermissionBridge {
                 if (arg.startsWith("-") && !arg.startsWith("--") && arg.length()>1
                         && arg.indexOf('c',1)>=0) return false;
                 if (!arg.startsWith("-") && !(i==0 && (arg.equals("bash")
-                        || arg.equals("libbash.so") || arg.endsWith("/libbash.so"))) return false;
+                        || arg.equals("libbash.so") || arg.endsWith("/libbash.so")))) return false;
             }
             return true;
         } catch (Exception | LinkageError e) { return false; }
     }
 
-    /** Installs only absent commands below the already-validated private HOME/bin. */
-    private static boolean installShellCommands(File home, File nativeDir) {
+    /** Create the aliases only in this app-private directory, never in HOME. */
+    private static boolean installShellCommands(File runtimeHome, File nativeDir) {
         try {
-            File bin=new File(home, "bin").getCanonicalFile();
-            if (!isSafeDirectory(bin) || !bin.getParentFile().equals(home)) return false;
-            File bash=new File(nativeDir, "libbash.so").getAbsoluteFile();
+            File bin = ensurePrivateChildDirectory(runtimeHome, "bin");
+            if (bin == null) return false;
+            File bash = new File(nativeDir, "libbash.so").getAbsoluteFile();
             if (Files.isSymbolicLink(bash.toPath()) || !isArm64Pie(bash)
                     || !bash.getCanonicalFile().equals(bash)) return false;
-            File alias=new File(bin, "bash");
+            File alias = new File(bin, "bash");
             if (Files.exists(alias.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 if (!Files.isSymbolicLink(alias.toPath()) || !alias.getCanonicalFile().equals(bash)) return false;
             } else {
@@ -334,9 +368,33 @@ public final class SatanStPermissionBridge {
                     && ensureFallback(bin, "ls", "#!/system/bin/sh" + ((char)10)
                     + "exec /system/bin/ls \"$@\"" + ((char)10));
         } catch (Exception | LinkageError e) {
-            Log.w(TAG, "Could not install shell conveniences; existing files were preserved", e);
+            Log.w(TAG, "Could not install app-private shell conveniences; existing files were preserved", e);
             return false;
         }
+    }
+
+    /** Make a single private app-data child without following an existing symlink. */
+    private static File ensurePrivateChildDirectory(File parent, String name) throws IOException {
+        if (parent == null || name == null || name.length() == 0 || name.indexOf('/') >= 0
+                || name.equals(".") || name.equals("..") || !isSafeDirectory(parent)) return null;
+        File child = new File(parent, name).getAbsoluteFile();
+        if (!child.getParentFile().equals(parent.getAbsoluteFile())) return null;
+        if (!Files.exists(child.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.createDirectory(child.toPath(), PosixFilePermissions.asFileAttribute(
+                        EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                                PosixFilePermission.OWNER_EXECUTE)));
+            } catch (FileAlreadyExistsException raced) {
+                // Validate the raced entry below; do not follow it or replace it.
+            }
+        }
+        if (!isSafeDirectory(child) || !child.getCanonicalFile().getParentFile().equals(parent)) return null;
+        return child;
+    }
+
+    private static boolean ensureRuntimeHome(File filesDir, File runtimeHome) throws IOException {
+        return ensurePrivateChildDirectory(filesDir, runtimeHome.getName()) != null
+                && runtimeHome.getCanonicalFile().equals(runtimeHome.getAbsoluteFile());
     }
 
     private static boolean ensureFallback(File bin, String name, String body) throws IOException {

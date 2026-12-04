@@ -130,7 +130,25 @@ jobs:
       - name: Test satan-st consent, symlink, alias, and HOME regressions
         run: python3 -m unittest discover -s satan-st-direct-command/tests -p 'test_*.py' -v
       - name: Build Satanachia Ncrox
-        run: python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk
+        shell: bash
+        run: |
+          set -o pipefail
+          python output/ncrox-ci-work/build_combined.py --output output/ncrox-ci-work/out/Satanachia-Ncrox.apk 2>&1 | tee "$RUNNER_TEMP/ncrox-build.log"
+      - name: Report compiler errors
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PYLOG'
+          import os,re
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'ncrox-build.log'
+          if p.is_file():
+              for line in p.read_text(errors='replace').splitlines():
+                  if re.search(r'(?:error:|^error\b|Exception:)',line,re.I):
+                      line=re.sub(r'https?://\S+','[REDACTED]',line)
+                      line=re.sub(r'[\w.+-]+@[\w.-]+','[REDACTED]',line)
+                      print('::error::'+line.replace('%','%25').replace('\r','%0D')[:500])
+          PYLOG
       - name: Verify app label and package
         shell: bash
         run: |

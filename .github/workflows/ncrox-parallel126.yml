@@ -204,3 +204,5 @@ jobs:
         if: always()
         shell: bash
         run: rm -rf "$RUNNER_TEMP/ncrox-ci-test.p12" "$RUNNER_TEMP/key-material" "$RUNNER_TEMP/key-material.tar"
+
+# Retry v3 after builder and patch checksum reconciliation.

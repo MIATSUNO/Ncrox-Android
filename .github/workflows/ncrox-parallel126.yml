@@ -207,3 +207,4 @@ jobs:
 
 # Retry v3 after builder and patch checksum reconciliation.
 # Retry with corrected parallel126 builder pins and diagnostic report.
+# Retry after strict satan-st v3 source-list compatibility fix.

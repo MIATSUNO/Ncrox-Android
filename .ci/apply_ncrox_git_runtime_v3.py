@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Apply the pinned fail-closed Git runtime v3 overlay and emit safe diagnostics."""
 import base64
 import gzip
 import hashlib
@@ -12,12 +13,13 @@ ROOT = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
 BRANCH = "ncrox-git-python-ci-20261128"
 MESSAGE = "CI parallel126 Git runtime v3 retry1"
 PATCH_GZ = ".ci/ncrox-git-runtime-v3.patch.gz.b64"
-PATCH_GZ_SHA256 = "df6a5f4e591a301d2d79d57297a2f484c2c08e06f9118c0f2e62812c4e3c4ad9"
-PATCH_SHA256 = "14f8ca282851dc7fb05df5652e010add6502560358d5c73461eb5cdc11438af6"
+PATCH_GZ_SHA256 = "e990259c38fe188675b65048f7900b990e33e661c489d2f701829927c9448f1f"
+PATCH_SHA256 = "f59e62b861a5c2966888e1187361795ff19bc5dd48712c02eedcb74bbdc31118"
 INPUTS = {
-    PATCH_GZ: "3f4e31ace23f35b62a37940d6c2272996232eb905c87da11908ff16f06e8e45a",
+    PATCH_GZ: "0866c01b68aeb5cfb8ea3e7d4a26499b2fbde24d88bc97edd2d69b87bba13d45",
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "4e848c503f17f00c20b3faea5f90936ad130ab397264701f9f6b6a547edc23da",
-    "ncrox-initial-clone-host/InitialCloneRuntime.java": "76a059073c9a1cd5fae92a7a48c03cd4fa64755c92f290ae203b8689e9f889e3",
+    # This is the real file after apply_git_runtime_v2.py, not the branch fixture.
+    "ncrox-initial-clone-host/InitialCloneRuntime.java": "6e344cd1edbc892e37ba4b56ee93b4f1171c154398ee152a9fcac8a25de8a9ec",
 }
 OUTPUTS = {
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "d3a76c76008e166901e4fd3706f08f2df5ff4aeb5b65e755ba260ef6d5fd0e55",
@@ -25,44 +27,90 @@ OUTPUTS = {
     "output/ncrox-ci-work/build_combined.py": "50310a6fff731865c33db729d27a141a57a1d0a5c25b44f26438a57658b63c5d",
     "ncrox-initial-clone-host/NativeGitRuntimeV3Paths.java": "42f7dce90716f9e166ae9ce2afc1f8bfb127d360a9f14ece8aedf9967f5a67c5",
 }
+DIAGNOSTICS = []
 
 
 def checked_file(relative, digest):
     path = ROOT / relative
     if path.is_symlink() or not path.is_file():
+        record = {"path": relative, "expected_sha256": digest, "actual_sha256": None,
+                  "status": "symlink" if path.is_symlink() else "missing"}
+        DIAGNOSTICS.append(record)
+        print("v3-check " + json.dumps(record, sort_keys=True))
         raise SystemExit("missing/unsafe v3 input or output: " + relative)
     actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    record = {"path": relative, "expected_sha256": digest, "actual_sha256": actual,
+              "status": "match" if actual == digest else "mismatch"}
+    DIAGNOSTICS.append(record)
+    print("v3-check " + json.dumps(record, sort_keys=True))
     if actual != digest:
-        raise SystemExit(f"SHA-256 mismatch for {relative}: {actual}")
+        raise SystemExit(f"SHA-256 mismatch for {relative}: expected={digest} actual={actual}")
     return path
 
 
+def emit_diagnostics():
+    payload = {"format": 1, "branch": os.environ.get("GITHUB_REF"),
+               "head_commit_message": MESSAGE, "checks": DIAGNOSTICS}
+    try:
+        temp = Path(os.environ.get("RUNNER_TEMP", "/tmp")).resolve()
+        temp.mkdir(parents=True, exist_ok=True)
+        report = temp / "ncrox-git-runtime-v3-diagnostics.json"
+        report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            lines = ["## Git runtime v3 overlay diagnostics", "", "| Path/stage | Status | Expected SHA-256 | Actual SHA-256 |", "|---|---|---|---|"]
+            for row in DIAGNOSTICS:
+                lines.append(f"| `{row.get('path', row.get('stage', 'guard'))}` | {row.get('status', 'info')} | `{row.get('expected_sha256', '')}` | `{row.get('actual_sha256', '')}` |")
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        print("Git runtime v3 diagnostic artifact: " + str(report))
+    except Exception as exc:
+        print("::warning::Could not write v3 diagnostic report: " + str(exc))
+
+
 def main():
-    if os.environ.get("GITHUB_REF") != "refs/heads/" + BRANCH:
-        raise SystemExit("unexpected branch; refusing Git runtime v3 overlay")
-    event_path = Path(os.environ["GITHUB_EVENT_PATH"])
-    event = json.loads(event_path.read_text(encoding="utf-8"))
-    if event.get("head_commit", {}).get("message") != MESSAGE:
-        raise SystemExit("unexpected CI trigger; refusing Git runtime v3 overlay")
+    try:
+        ref = os.environ.get("GITHUB_REF")
+        if ref != "refs/heads/" + BRANCH:
+            raise SystemExit("unexpected branch; refusing Git runtime v3 overlay")
+        event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+        event = json.loads(event_path.read_text(encoding="utf-8"))
+        if event.get("head_commit", {}).get("message") != MESSAGE:
+            raise SystemExit("unexpected CI trigger; refusing Git runtime v3 overlay")
 
-    paths = {name: checked_file(name, digest) for name, digest in INPUTS.items()}
-    compressed = base64.b64decode(paths[PATCH_GZ].read_bytes(), validate=True)
-    if hashlib.sha256(compressed).hexdigest() != PATCH_GZ_SHA256:
-        raise SystemExit("compressed patch SHA-256 mismatch")
-    patch = gzip.decompress(compressed)
-    if hashlib.sha256(patch).hexdigest() != PATCH_SHA256:
-        raise SystemExit("decompressed patch SHA-256 mismatch")
+        paths = {name: checked_file(name, digest) for name, digest in INPUTS.items()}
+        compressed = base64.b64decode(paths[PATCH_GZ].read_bytes(), validate=True)
+        if hashlib.sha256(compressed).hexdigest() != PATCH_GZ_SHA256:
+            raise SystemExit("compressed patch SHA-256 mismatch")
+        patch = gzip.decompress(compressed)
+        if hashlib.sha256(patch).hexdigest() != PATCH_SHA256:
+            raise SystemExit("decompressed patch SHA-256 mismatch")
 
-    runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="ncrox-v3-patch-", dir=runner_temp) as temp_dir:
-        patch_path = Path(temp_dir) / "ncrox-git-runtime-v3.patch"
-        patch_path.write_bytes(patch)
-        subprocess.run(["git", "apply", "--check", "--whitespace=error", str(patch_path)], cwd=ROOT, check=True)
-        subprocess.run(["git", "apply", "--whitespace=error", str(patch_path)], cwd=ROOT, check=True)
+        runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="ncrox-v3-patch-", dir=runner_temp) as temp_dir:
+            patch_path = Path(temp_dir) / "ncrox-git-runtime-v3.patch"
+            patch_path.write_bytes(patch)
+            for mode, label in (("--check", "git apply --check"), (None, "git apply")):
+                args = ["git", "apply"]
+                if mode:
+                    args.append(mode)
+                args.extend(["--whitespace=error", str(patch_path)])
+                result = subprocess.run(args, cwd=ROOT, text=True, capture_output=True)
+                DIAGNOSTICS.append({"stage": label, "status": "pass" if result.returncode == 0 else "failure",
+                                    "returncode": result.returncode, "stdout": result.stdout[-3000:],
+                                    "stderr": result.stderr[-3000:]})
+                if result.returncode != 0:
+                    raise SystemExit(label + " failed; see diagnostic artifact")
+                if result.stdout:
+                    print(result.stdout.rstrip())
+                if result.stderr:
+                    print(result.stderr.rstrip())
 
-    for relative, digest in OUTPUTS.items():
-        checked_file(relative, digest)
-    print("PASS: v3 overlay input/output SHA-256 and git apply --check")
+        for relative, digest in OUTPUTS.items():
+            checked_file(relative, digest)
+        print("PASS: v3 overlay hashes, post-v2 real inputs, and git apply --check")
+    finally:
+        emit_diagnostics()
 
 
 if __name__ == "__main__":

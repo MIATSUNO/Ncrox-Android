@@ -134,6 +134,7 @@ jobs:
         run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step05.sh
       - name: Apply fail-closed Git runtime v3 overlay
         run: python3 .ci/apply_ncrox_git_runtime_v3.py
+      # Keep a safe diagnostic summary/artifact on fail-closed retries.
       - name: Upload Git runtime v3 diagnostics
         if: always()
         uses: actions/upload-artifact@v4

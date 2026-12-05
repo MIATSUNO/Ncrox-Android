@@ -21,12 +21,12 @@ INPUTS = {
     # This is the real file after apply_git_runtime_v2.py, not the branch fixture.
     "ncrox-initial-clone-host/InitialCloneRuntime.java": "6e344cd1edbc892e37ba4b56ee93b4f1171c154398ee152a9fcac8a25de8a9ec",
     # step05 composes pkg after clone; pin the complete builder input.
-    "output/ncrox-ci-work/build_combined.py": "e501c29db3b80b5880a4d6b3c2ab51d3912e357ed9294ce6f1bcbbea5458bfb6",
+    "output/ncrox-ci-work/build_combined.py": "4696b2a4c0e2d104bc5a92f38d63f4f50ba9a84845ca881b1775096bf659d8ef",
 }
 OUTPUTS = {
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "d3a76c76008e166901e4fd3706f08f2df5ff4aeb5b65e755ba260ef6d5fd0e55",
     "ncrox-initial-clone-host/InitialCloneRuntime.java": "1ca19a1e2b351f85b3f63ffee5ca66ef766a3cb66c7b1dc285a739c01dd25d0b",
-    "output/ncrox-ci-work/build_combined.py": "afc921df77f14b0c6f7963aa5238f9fd805b27093b9f107b195cdfd28a74ab85",
+    "output/ncrox-ci-work/build_combined.py": "4b616c47d19e49f144ee3fca7140d0ffe92527e5981af6bd0523e7b24dcca818",
     "ncrox-initial-clone-host/NativeGitRuntimeV3Paths.java": "42f7dce90716f9e166ae9ce2afc1f8bfb127d360a9f14ece8aedf9967f5a67c5",
 }
 DIAGNOSTICS = []
@@ -62,7 +62,7 @@ def emit_diagnostics():
         if summary:
             lines = ["## Git runtime v3 overlay diagnostics", "", "| Path/stage | Status | Expected SHA-256 | Actual SHA-256 |", "|---|---|---|---|"]
             for row in DIAGNOSTICS:
-                lines.append(f"| `{row.get(path, row.get(stage, guard))}` | {row.get(status, info)} | `{row.get(expected_sha256, )}` | `{row.get(actual_sha256, )}` |")
+                lines.append(f"| `{row.get('path', row.get('stage', 'guard'))}` | {row.get('status', 'info')} | `{row.get('expected_sha256', '')}` | `{row.get('actual_sha256', '')}` |")
             with open(summary, "a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
         print("Git runtime v3 diagnostic artifact: " + str(report))

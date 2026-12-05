@@ -16,7 +16,7 @@ PATCH_GZ = ".ci/ncrox-git-runtime-v3.patch.gz.b64"
 PATCH_GZ_SHA256 = "8688c95c74e5e737c81fa4a52f5486340ebfbf17eb3006795e5f728e07db89a6"
 PATCH_SHA256 = "010443833a6a7034585c8bb66f411fe70456cb568fbd8eeffebddcab65b7107a"
 INPUTS = {
-    PATCH_GZ: "0866c01b68aeb5cfb8ea3e7d4a26499b2fbde24d88bc97edd2d69b87bba13d45",
+    PATCH_GZ: "7cb8e901c21e5218a5f893110ea66eeadd5e8d499a619adcd5e738f38f641597",
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "4e848c503f17f00c20b3faea5f90936ad130ab397264701f9f6b6a547edc23da",
     # This is the real file after apply_git_runtime_v2.py, not the branch fixture.
     "ncrox-initial-clone-host/InitialCloneRuntime.java": "6e344cd1edbc892e37ba4b56ee93b4f1171c154398ee152a9fcac8a25de8a9ec",
@@ -62,7 +62,7 @@ def emit_diagnostics():
         if summary:
             lines = ["## Git runtime v3 overlay diagnostics", "", "| Path/stage | Status | Expected SHA-256 | Actual SHA-256 |", "|---|---|---|---|"]
             for row in DIAGNOSTICS:
-                lines.append(f"| `{row.get('path', row.get('stage', 'guard'))}` | {row.get('status', 'info')} | `{row.get('expected_sha256', '')}` | `{row.get('actual_sha256', '')}` |")
+                lines.append(f"| `{row.get(path, row.get(stage, guard))}` | {row.get(status, info)} | `{row.get(expected_sha256, )}` | `{row.get(actual_sha256, )}` |")
             with open(summary, "a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
         print("Git runtime v3 diagnostic artifact: " + str(report))
@@ -81,7 +81,7 @@ def main():
             raise SystemExit("unexpected CI trigger; refusing Git runtime v3 overlay")
 
         paths = {name: checked_file(name, digest) for name, digest in INPUTS.items()}
-        compressed = base64.b64decode(paths[PATCH_GZ].read_bytes(), validate=True)
+        compressed = base64.b64decode(paths[PATCH_GZ].read_bytes().strip(), validate=True)
         if hashlib.sha256(compressed).hexdigest() != PATCH_GZ_SHA256:
             raise SystemExit("compressed patch SHA-256 mismatch")
         patch = gzip.decompress(compressed)

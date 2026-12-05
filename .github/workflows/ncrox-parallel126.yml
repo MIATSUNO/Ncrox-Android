@@ -1,21 +1,17 @@
 name: Satanachia Ncrox — parallel 126
-
 on:
   workflow_dispatch:
   push:
     branches: [ncrox-git-python-ci-20261128]
     paths: [.github/workflows/ncrox-parallel126.yml]
-
 permissions:
   contents: read
-
 concurrency:
   group: ncrox-satan-st-${{ github.ref }}
   cancel-in-progress: false
-
 jobs:
   build:
-    if: github.event_name == 'push' && github.event.head_commit.message == 'Repair parallel126 startup paths'
+    if: github.event_name == 'push' && github.event.head_commit.message == 'CI parallel126 Git runtime v3'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -136,6 +132,8 @@ jobs:
       - name: Integrate initial clone
         shell: bash
         run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step05.sh
+      - name: Apply fail-closed Git runtime v3 overlay
+        run: python3 .ci/apply_ncrox_git_runtime_v3.py
       - name: Inject satan-st after clone/pkg composition
         shell: bash
         run: |

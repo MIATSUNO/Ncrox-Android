@@ -13,18 +13,20 @@ ROOT = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
 BRANCH = "ncrox-git-python-ci-20261128"
 MESSAGE = "CI parallel126 Git runtime v3 retry1"
 PATCH_GZ = ".ci/ncrox-git-runtime-v3.patch.gz.b64"
-PATCH_GZ_SHA256 = "e990259c38fe188675b65048f7900b990e33e661c489d2f701829927c9448f1f"
-PATCH_SHA256 = "f59e62b861a5c2966888e1187361795ff19bc5dd48712c02eedcb74bbdc31118"
+PATCH_GZ_SHA256 = "8688c95c74e5e737c81fa4a52f5486340ebfbf17eb3006795e5f728e07db89a6"
+PATCH_SHA256 = "010443833a6a7034585c8bb66f411fe70456cb568fbd8eeffebddcab65b7107a"
 INPUTS = {
     PATCH_GZ: "0866c01b68aeb5cfb8ea3e7d4a26499b2fbde24d88bc97edd2d69b87bba13d45",
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "4e848c503f17f00c20b3faea5f90936ad130ab397264701f9f6b6a547edc23da",
     # This is the real file after apply_git_runtime_v2.py, not the branch fixture.
     "ncrox-initial-clone-host/InitialCloneRuntime.java": "6e344cd1edbc892e37ba4b56ee93b4f1171c154398ee152a9fcac8a25de8a9ec",
+    # step05 composes pkg after clone; pin the complete builder input.
+    "output/ncrox-ci-work/build_combined.py": "e501c29db3b80b5880a4d6b3c2ab51d3912e357ed9294ce6f1bcbbea5458bfb6",
 }
 OUTPUTS = {
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "d3a76c76008e166901e4fd3706f08f2df5ff4aeb5b65e755ba260ef6d5fd0e55",
     "ncrox-initial-clone-host/InitialCloneRuntime.java": "1ca19a1e2b351f85b3f63ffee5ca66ef766a3cb66c7b1dc285a739c01dd25d0b",
-    "output/ncrox-ci-work/build_combined.py": "50310a6fff731865c33db729d27a141a57a1d0a5c25b44f26438a57658b63c5d",
+    "output/ncrox-ci-work/build_combined.py": "afc921df77f14b0c6f7963aa5238f9fd805b27093b9f107b195cdfd28a74ab85",
     "ncrox-initial-clone-host/NativeGitRuntimeV3Paths.java": "42f7dce90716f9e166ae9ce2afc1f8bfb127d360a9f14ece8aedf9967f5a67c5",
 }
 DIAGNOSTICS = []

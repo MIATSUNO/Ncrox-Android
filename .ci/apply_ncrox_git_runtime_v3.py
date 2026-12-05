@@ -100,7 +100,8 @@ def main():
                                     "returncode": result.returncode, "stdout": result.stdout[-3000:],
                                     "stderr": result.stderr[-3000:]})
                 if result.returncode != 0:
-                    raise SystemExit(label + " failed; see diagnostic artifact")
+                    detail = (result.stderr or result.stdout or "no git output").strip()[-1200:]
+                    raise SystemExit(label + " failed: " + detail)
                 if result.stdout:
                     print(result.stdout.rstrip())
                 if result.stderr:

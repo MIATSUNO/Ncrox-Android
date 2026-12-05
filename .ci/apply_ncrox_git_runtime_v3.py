@@ -109,6 +109,11 @@ def main():
         for relative, digest in OUTPUTS.items():
             checked_file(relative, digest)
         print("PASS: v3 overlay hashes, post-v2 real inputs, and git apply --check")
+    except BaseException as exc:
+        detail = str(exc).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        DIAGNOSTICS.append({"stage": "failure", "status": "failure", "message": str(exc)})
+        print("::error title=Git runtime v3 diagnostic::" + detail)
+        raise
     finally:
         emit_diagnostics()
 

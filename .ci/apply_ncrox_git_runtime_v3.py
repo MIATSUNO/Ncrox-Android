@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
 BRANCH = "ncrox-git-python-ci-20261128"
-MESSAGE = "CI parallel126 Git runtime v3"
+MESSAGE = "CI parallel126 Git runtime v3 retry1"
 PATCH_GZ = ".ci/ncrox-git-runtime-v3.patch.gz.b64"
 PATCH_GZ_SHA256 = "df6a5f4e591a301d2d79d57297a2f484c2c08e06f9118c0f2e62812c4e3c4ad9"
 PATCH_SHA256 = "14f8ca282851dc7fb05df5652e010add6502560358d5c73461eb5cdc11438af6"
@@ -18,7 +18,6 @@ INPUTS = {
     PATCH_GZ: "3f4e31ace23f35b62a37940d6c2272996232eb905c87da11908ff16f06e8e45a",
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "4e848c503f17f00c20b3faea5f90936ad130ab397264701f9f6b6a547edc23da",
     "ncrox-initial-clone-host/InitialCloneRuntime.java": "76a059073c9a1cd5fae92a7a48c03cd4fa64755c92f290ae203b8689e9f889e3",
-    "output/ncrox-ci-work/build_combined.py": "490545d30fa5a2d8deafd244c8044e536f850f5f5549b9ddb0d8bec89214dffb",
 }
 OUTPUTS = {
     "output/ncrox-git-integration/prepared-overlay/java/com/ncrox/satanachia/NativeGitRuntime.java": "d3a76c76008e166901e4fd3706f08f2df5ff4aeb5b65e755ba260ef6d5fd0e55",

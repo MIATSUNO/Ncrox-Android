@@ -134,6 +134,14 @@ jobs:
         run: bash --noprofile --norc -eo pipefail .ci/ncrox-shell-build-steps/step05.sh
       - name: Apply fail-closed Git runtime v3 overlay
         run: python3 .ci/apply_ncrox_git_runtime_v3.py
+      - name: Upload Git runtime v3 diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-git-runtime-v3-diagnostics
+          path: ${{ runner.temp }}/ncrox-git-runtime-v3-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Inject satan-st after clone/pkg composition
         shell: bash
         run: |

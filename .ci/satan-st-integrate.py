@@ -52,10 +52,10 @@ def apply(path):
     s=s.replace(anchor,anchor+"\n    need(SATAN_ST.is_file() and SATAN_ST_JAVA.is_file() and SATAN_ST_PATCH.is_file(),'satan-st sources missing')",1)
     if s.count('def compile_dex(')!=1: raise SystemExit('compile_dex anchor mismatch')
     s=s.replace('def compile_dex(',FUNCTIONS+'\ndef compile_dex(',1)
-    prod="prod=[GITJAVA,bootstrap,*PYJAVA[1:],CLONEJAVA,ROOT/'ncrox-pkg-core-android-v1/PkgRuntime.java']"
+    prod="prod=[GITJAVA,bootstrap,*PYJAVA[1:],CLONEJAVA,ROOT/'ncrox-pkg-core-android-v1/PkgRuntime.java',V3PATHSJAVA]"
     if s.count(prod)!=1: raise SystemExit('combined clone/pkg Java source list differs')
     s=s.replace(prod,prod[:-1]+',SATAN_ST_JAVA]',1)
-    old="(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan',b'InitialCloneRuntime',b'PkgRuntime')"
+    old="(b'NativeGitRuntime',b'PythonBashBootstrap',b'PythonCliNativePlan',b'InitialCloneRuntime',b'PkgRuntime',b'NativeGitRuntimeV3Paths')"
     if s.count(old)!=1: raise SystemExit('combined clone/pkg DEX assertions differ')
     s=s.replace(old,old[:-1]+",b'SatanStPermissionBridge')",1)
     call='        apply_python(stage)'
@@ -69,9 +69,11 @@ def apply(path):
 
 def verify(path):
     s=Path(path).read_text()
-    for needle in ('SATAN_ST_PATCH=','def build_satan_st_helper','def apply_satan_st','SATAN_ST_JAVA]','SatanStPermissionBridge','apply_satan_st(stage,satan_helper)','libsatan-st.so'):
+    for needle in ('SATAN_ST_PATCH=','def build_satan_st_helper','def apply_satan_st','V3PATHSJAVA,SATAN_ST_JAVA]','SatanStPermissionBridge','apply_satan_st(stage,satan_helper)','libsatan-st.so',"b'NativeGitRuntimeV3Paths'"):
         if needle not in s: raise SystemExit('missing integrated hook: '+needle)
-    print('PASS: satan-st source, native build, bridge DEX, post-composition smali and APK checks.')
+    expected="prod=[GITJAVA,bootstrap,*PYJAVA[1:],CLONEJAVA,ROOT/'ncrox-pkg-core-android-v1/PkgRuntime.java',V3PATHSJAVA,SATAN_ST_JAVA]"
+    if s.count(expected)!=1: raise SystemExit('combined Java source list is not the reviewed v3+SatanSt set')
+    print('PASS: v3 and satan-st source sets, native build, bridge DEX, post-composition smali and APK checks.')
 
 ap=argparse.ArgumentParser(); ap.add_argument('--apply',action='store_true'); ap.add_argument('--verify',action='store_true'); ap.add_argument('builder'); a=ap.parse_args()
 if a.apply: apply(a.builder)
